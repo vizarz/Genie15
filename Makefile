@@ -13,13 +13,14 @@ TWEAK_NAME = Genie15
 Genie15_FILES = Tweak.xm \
                 GNGenieAnimator.m \
                 GNIconPreview.m \
-                GNTransitionProbe.m
+                GNMeshAnimator.m
 
 Genie15_CFLAGS = -fobjc-arc
 
 Genie15_FRAMEWORKS = UIKit \
                      Foundation \
                      QuartzCore \
-                     CoreGraphics
+                     CoreGraphics \
+                     SpriteKit
 
 include $(THEOS_MAKE_PATH)/tweak.mk

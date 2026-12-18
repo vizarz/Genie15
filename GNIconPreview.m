@@ -1,5 +1,6 @@
 #import "GNIconPreview.h"
 #import "GNGenieAnimator.h"
+#import "GNMeshAnimator.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
@@ -14,7 +15,13 @@
     UITapGestureRecognizer *gesture;
 
 @property (nonatomic, strong)
-    GNGenieAnimator *animator;
+    id animator;
+
+@property (nonatomic, assign)
+    NSInteger previewMode;
+
+@property (nonatomic, assign)
+    BOOL useMesh;
 
 @property (nonatomic, strong)
     UIView *overlay;
@@ -405,15 +412,28 @@
         NSStringFromCGRect(target)
     );
 
-    GNAnimationStyle style = self.nextStyle;
+    NSInteger mode = self.previewMode;
 
-    self.nextStyle =
-        style == GNAnimationStyleMacOS
-        ? GNAnimationStyleIOS
-        : GNAnimationStyleMacOS;
+self.previewMode = (self.previewMode + 1) % 4;
 
-    [self startPreviewWithTarget:target
-                           style:style];
+self.useMesh = mode < 2;
+
+GNAnimationStyle style =
+    (mode == 0 || mode == 2)
+    ? GNAnimationStyleMacOS
+    : GNAnimationStyleIOS;
+
+os_log(
+    OS_LOG_DEFAULT,
+    "[Genie15] Renderer: %{public}@ | Style: %{public}@",
+    self.useMesh ? @"MESH" : @"CLASSIC",
+    style == GNAnimationStyleMacOS
+        ? @"macOS"
+        : @"iOS"
+);
+
+[self startPreviewWithTarget:target
+                       style:style];
 }
 
 #pragma mark - Preview animation
@@ -489,15 +509,46 @@
 
     [self.overlay addSubview:self.cardView];
 
-    self.animator =
+    if (self.useMesh) {
+
+    GNMeshAnimator *mesh =
+        [[GNMeshAnimator alloc] init];
+
+    mesh.style = style;
+
+    mesh.columns = 8;
+
+    mesh.rows = 32;
+
+    mesh.duration =
+        macStyle ? 1.1 : 0.7;
+
+    self.animator = mesh;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] Mesh renderer selected"
+    );
+
+} else {
+
+    GNGenieAnimator *classic =
         [[GNGenieAnimator alloc] init];
 
-    self.animator.style = style;
+    classic.style = style;
 
-    self.animator.stripCount = 64;
+    classic.stripCount = 64;
 
-    self.animator.duration =
+    classic.duration =
         macStyle ? 1.1 : 0.7;
+
+    self.animator = classic;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] Classic renderer selected"
+    );
+}
 
     __weak GNIconPreview *weakSelf = self;
 

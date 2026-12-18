@@ -5,28 +5,15 @@
 #import <os/log.h>
 
 #import "GNGenieAnimator.h"
+#import "GNMeshAnimator.h"
 #import "GNIconPreview.h"
-#import "GNTransitionProbe.h"
 
-#define GN_VERSION "0.0.6"
-
-#pragma mark - Interfaces
+#define GN_VERSION "0.0.7"
 
 @interface SBHomeScreenViewController : UIViewController
 @end
 
-@interface SBZoomView : UIView
-@end
-
-@interface SBAppSwitcherPageView : UIView
-@end
-
-@interface SBFluidSwitcherItemContainer : UIView
-@end
-
 #pragma mark - Home screen
-
-%group GNHomeScreen
 
 %hook SBHomeScreenViewController
 
@@ -41,95 +28,7 @@
 
     [[GNIconPreview sharedInstance]
         installInView:self.view];
-
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] Home screen appeared"
-    );
 }
-
-%end
-
-%end
-
-#pragma mark - Zoom view
-
-%group GNZoomDiagnostics
-
-%hook SBZoomView
-
-- (void)didMoveToWindow {
-
-    %orig;
-
-    if (self.window) {
-
-        [GNTransitionProbe
-            attachToView:self
-                    type:GNProbeTypeZoom];
-
-    } else {
-
-        [GNTransitionProbe
-            detachFromView:self];
-    }
-}
-
-%end
-
-%end
-
-#pragma mark - App switcher page
-
-%group GNPageDiagnostics
-
-%hook SBAppSwitcherPageView
-
-- (void)didMoveToWindow {
-
-    %orig;
-
-    if (self.window) {
-
-        [GNTransitionProbe
-            attachToView:self
-                    type:GNProbeTypePage];
-
-    } else {
-
-        [GNTransitionProbe
-            detachFromView:self];
-    }
-}
-
-%end
-
-%end
-
-#pragma mark - Fluid switcher container
-
-%group GNContainerDiagnostics
-
-%hook SBFluidSwitcherItemContainer
-
-- (void)didMoveToWindow {
-
-    %orig;
-
-    if (self.window) {
-
-        [GNTransitionProbe
-            attachToView:self
-                    type:GNProbeTypeContainer];
-
-    } else {
-
-        [GNTransitionProbe
-            detachFromView:self];
-    }
-}
-
-%end
 
 %end
 
@@ -153,7 +52,7 @@
             [homeClass isSubclassOfClass:
                 [UIViewController class]]) {
 
-            %init(GNHomeScreen);
+            %init;
 
             os_log(
                 OS_LOG_DEFAULT,
@@ -161,74 +60,25 @@
             );
         }
 
-        Class zoomClass =
+        Class warpClass =
             NSClassFromString(
-                @"SBZoomView"
+                @"SKWarpGeometryGrid"
             );
-
-        if (zoomClass &&
-            [zoomClass isSubclassOfClass:
-                [UIView class]]) {
-
-            %init(GNZoomDiagnostics);
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] GREEN - SBZoomView enabled"
-            );
-        }
-
-        Class pageClass =
-            NSClassFromString(
-                @"SBAppSwitcherPageView"
-            );
-
-        if (pageClass &&
-            [pageClass isSubclassOfClass:
-                [UIView class]]) {
-
-            %init(GNPageDiagnostics);
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] CYAN - Page view enabled"
-            );
-
-        } else {
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] Page view unsupported"
-            );
-        }
-
-        Class containerClass =
-            NSClassFromString(
-                @"SBFluidSwitcherItemContainer"
-            );
-
-        if (containerClass &&
-            [containerClass isSubclassOfClass:
-                [UIView class]]) {
-
-            %init(GNContainerDiagnostics);
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] ORANGE - Container enabled"
-            );
-
-        } else {
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] Container unsupported"
-            );
-        }
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] Initialization completed"
+            "[Genie15] SpriteKit Mesh: %{public}@",
+            warpClass ? @"AVAILABLE" : @"UNAVAILABLE"
+        );
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] Classic renderer ready"
+        );
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] Transition diagnostics disabled"
         );
     }
 }
