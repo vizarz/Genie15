@@ -7,8 +7,9 @@
 #import "GNGenieAnimator.h"
 #import "GNMeshAnimator.h"
 #import "GNIconPreview.h"
+#import "GNNativeMesh.h"
 
-#define GN_VERSION "0.0.7"
+#define GN_VERSION "0.0.8-1"
 
 @interface SBHomeScreenViewController : UIViewController
 @end
@@ -60,25 +61,28 @@
             );
         }
 
-        Class warpClass =
-            NSClassFromString(
-                @"SKWarpGeometryGrid"
-            );
+        dispatch_after(
 
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] SpriteKit Mesh: %{public}@",
-            warpClass ? @"AVAILABLE" : @"UNAVAILABLE"
+            dispatch_time(
+                DISPATCH_TIME_NOW,
+                (int64_t)(7.0 * NSEC_PER_SEC)
+            ),
+
+            dispatch_get_main_queue(),
+
+            ^{
+
+                @autoreleasepool {
+
+                    [GNNativeMesh printDiagnostics];
+
+                }
+            }
         );
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] Classic renderer ready"
-        );
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] Transition diagnostics disabled"
+            "[Genie15] Native Mesh API check scheduled"
         );
     }
 }

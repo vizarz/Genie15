@@ -1,6 +1,7 @@
 #import "GNIconPreview.h"
 #import "GNGenieAnimator.h"
 #import "GNMeshAnimator.h"
+#import "GNNativeMesh.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
@@ -381,6 +382,42 @@
 
         return;
     }
+    // Genie15 v0.0.8
+// Временный тест нативной деформации CALayer.
+
+if (self.previewMode == 0) {
+
+    self.previewMode = 1;
+
+    self.busy = YES;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] Starting NATIVE renderer test"
+    );
+
+    [GNNativeMesh runDemoInView:self.hostView];
+
+    __weak GNIconPreview *weakSelf = self;
+
+    dispatch_after(
+
+        dispatch_time(
+            DISPATCH_TIME_NOW,
+            (int64_t)(3.2 * NSEC_PER_SEC)
+        ),
+
+        dispatch_get_main_queue(),
+
+        ^{
+
+            weakSelf.busy = NO;
+
+        }
+    );
+
+    return;
+}
 
     os_log(
         OS_LOG_DEFAULT,

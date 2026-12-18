@@ -13,7 +13,8 @@ TWEAK_NAME = Genie15
 Genie15_FILES = Tweak.xm \
                 GNGenieAnimator.m \
                 GNIconPreview.m \
-                GNMeshAnimator.m
+                GNMeshAnimator.m \
+                GNNativeMesh.m
 
 Genie15_CFLAGS = -fobjc-arc
 
