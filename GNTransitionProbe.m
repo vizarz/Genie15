@@ -6,29 +6,44 @@
 
 #pragma mark - Configuration
 
-// Показывать цветные рамки.
+// Цветные рамки во время перехода.
 
 #define GN_SHOW_OUTLINES YES
 
-// Логировать отображаемые координаты.
+// Продолжительность тестового наблюдения.
 
-#define GN_SAMPLE_PRESENTATION YES
+#define GN_PROBE_TIMEOUT 60.0
 
-// Максимальное время диагностики одного подключения.
+// Частота диагностических измерений.
 
-#define GN_PROBE_TIMEOUT 1.5
+#define GN_PROBE_FPS 30
 
-// Интервал между измерениями.
+// Минимальный интервал между сообщениями.
 
-#define GN_SAMPLE_INTERVAL 0.10
+#define GN_LOG_INTERVAL 0.12
+
+// Приблизительная ширина иконки.
+// Для текущего теста на iPhone 11.
+
+#define GN_ICON_WIDTH 64.0
+
+// Минимальное изменение размера в points.
+
+#define GN_MOVEMENT_THRESHOLD 0.35
 
 #pragma mark - Associated properties
 
 static char GNProbeKey;
-
 static char GNIdentifierKey;
 
 static NSUInteger GNNextIdentifier = 0;
+
+#pragma mark - Math
+
+static inline CGFloat GNProbeClamp(CGFloat value) {
+
+    return fmax(0.0, fmin(1.0, value));
+}
 
 #pragma mark - Private interface
 
@@ -53,10 +68,31 @@ static NSUInteger GNNextIdentifier = 0;
     CFTimeInterval startTime;
 
 @property (nonatomic, assign)
-    CFTimeInterval lastSample;
+    CFTimeInterval lastLog;
+
+@property (nonatomic, assign)
+    CFTimeInterval lastMovement;
+
+@property (nonatomic, assign)
+    CGRect previousRect;
+
+@property (nonatomic, assign)
+    BOOL previousRectValid;
+
+@property (nonatomic, assign)
+    BOOL moving;
 
 @property (nonatomic, assign)
     BOOL stopped;
+
+@property (nonatomic, assign)
+    NSInteger direction;
+
+@property (nonatomic, assign)
+    CGFloat lastProgress;
+
+@property (nonatomic, assign)
+    BOOL unavailableReported;
 
 @end
 
@@ -96,6 +132,21 @@ static NSUInteger GNNextIdentifier = 0;
     }
 
     return UIColor.whiteColor;
+}
+
+- (NSString *)directionName {
+
+    if (self.direction > 0) {
+
+        return @"EXPANDING";
+    }
+
+    if (self.direction < 0) {
+
+        return @"SHRINKING";
+    }
+
+    return @"MOVING";
 }
 
 #pragma mark - Installation
@@ -149,7 +200,17 @@ static NSUInteger GNNextIdentifier = 0;
 
     probe.startTime = CACurrentMediaTime();
 
-    probe.lastSample = 0;
+    probe.lastLog = 0;
+
+    probe.lastMovement = 0;
+
+    probe.previousRectValid = NO;
+
+    probe.moving = NO;
+
+    probe.direction = 0;
+
+    probe.lastProgress = -1.0;
 
     objc_setAssociatedObject(
         view,
@@ -200,10 +261,6 @@ static NSUInteger GNNextIdentifier = 0;
         return;
     }
 
-    CGRect rect =
-        [view convertRect:view.bounds
-                   toView:view.window];
-
     NSString *parent =
         view.superview
         ? NSStringFromClass(view.superview.class)
@@ -211,58 +268,32 @@ static NSUInteger GNNextIdentifier = 0;
 
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] %{public}@ #%lu ATTACHED "
-        "rect=%{public}@ parent=%{public}@ children=%lu",
+        "[Genie15] %{public}@ #%lu MONITORING "
+        "parent=%{public}@",
         self.name,
         (unsigned long)self.identifier,
-        NSStringFromCGRect(rect),
-        parent,
-        (unsigned long)view.subviews.count
+        parent
     );
-
-    NSMutableArray<NSString *> *children =
-        [NSMutableArray array];
-
-    for (UIView *child in view.subviews) {
-
-        [children addObject:
-            NSStringFromClass(child.class)];
-
-        if (children.count >= 8) {
-
-            break;
-        }
-    }
-
-    if (children.count > 0) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] %{public}@ #%lu CHILDREN: %{public}@",
-            self.name,
-            (unsigned long)self.identifier,
-            [children componentsJoinedByString:@", "]
-        );
-    }
-
-    if (GN_SHOW_OUTLINES) {
-
-        [self installOutline];
-    }
 
     self.displayLink =
         [CADisplayLink displayLinkWithTarget:self
                                    selector:@selector(tick:)];
 
-    self.displayLink.preferredFramesPerSecond = 30;
+    self.displayLink.preferredFramesPerSecond =
+        GN_PROBE_FPS;
 
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop
                            forMode:NSRunLoopCommonModes];
 }
 
-#pragma mark - Visual outline
+#pragma mark - Outline
 
-- (void)installOutline {
+- (void)showOutline {
+
+    if (!GN_SHOW_OUTLINES) {
+
+        return;
+    }
 
     UIView *view = self.view;
 
@@ -275,34 +306,65 @@ static NSUInteger GNNextIdentifier = 0;
 
     [CATransaction setDisableActions:YES];
 
-    CALayer *outline = [CALayer layer];
+    if (!self.outline) {
 
-    outline.name = @"Genie15DiagnosticOutline";
+        CALayer *outline = [CALayer layer];
 
-    outline.frame = view.bounds;
+        outline.name =
+            @"Genie15TransitionOutline";
 
-    outline.backgroundColor =
-        UIColor.clearColor.CGColor;
+        outline.backgroundColor =
+            UIColor.clearColor.CGColor;
 
-    outline.borderColor =
-        self.color.CGColor;
+        outline.borderColor =
+            self.color.CGColor;
 
-    outline.borderWidth = 5.0;
+        outline.zPosition = 1000.0;
 
-    outline.cornerRadius = 8.0;
+        if (self.type == GNProbeTypeContainer) {
 
-    outline.opacity = 1.0;
+            outline.borderWidth = 8.0;
 
-    outline.zPosition = 1000.0;
+        } else if (self.type == GNProbeTypePage) {
 
-    [view.layer addSublayer:outline];
+            outline.borderWidth = 5.0;
 
-    self.outline = outline;
+        } else {
+
+            outline.borderWidth = 3.0;
+        }
+
+        outline.cornerRadius = 10.0;
+
+        [view.layer addSublayer:outline];
+
+        self.outline = outline;
+    }
+
+    self.outline.frame = view.bounds;
+
+    self.outline.hidden = NO;
 
     [CATransaction commit];
 }
 
-#pragma mark - Presentation layer
+- (void)hideOutline {
+
+    if (!self.outline || self.outline.hidden) {
+
+        return;
+    }
+
+    [CATransaction begin];
+
+    [CATransaction setDisableActions:YES];
+
+    self.outline.hidden = YES;
+
+    [CATransaction commit];
+}
+
+#pragma mark - Presentation geometry
 
 - (BOOL)getPresentationRect:(CGRect *)result {
 
@@ -327,9 +389,6 @@ static NSUInteger GNNextIdentifier = 0;
         return NO;
     }
 
-    // Оба слоя должны принадлежать
-    // одному presentation-дереву.
-
     CALayer *ancestor = presentation;
 
     while (ancestor &&
@@ -349,6 +408,7 @@ static NSUInteger GNNextIdentifier = 0;
 
     if (CGRectIsNull(rect) ||
         CGRectIsInfinite(rect) ||
+        CGRectIsEmpty(rect) ||
         !isfinite(rect.origin.x) ||
         !isfinite(rect.origin.y) ||
         !isfinite(rect.size.width) ||
@@ -362,7 +422,83 @@ static NSUInteger GNNextIdentifier = 0;
     return YES;
 }
 
-#pragma mark - Display Link
+#pragma mark - Transition progress
+
+- (CGFloat)progressForRect:(CGRect)rect
+               windowWidth:(CGFloat)windowWidth {
+
+    CGFloat width = CGRectGetWidth(rect);
+
+    CGFloat iconWidth = GN_ICON_WIDTH;
+
+    CGFloat range = windowWidth - iconWidth;
+
+    if (range <= 0.0) {
+
+        return 0.0;
+    }
+
+    return GNProbeClamp(
+        (width - iconWidth) / range
+    );
+}
+
+#pragma mark - Movement events
+
+- (void)beginMovementWithRect:(CGRect)rect
+                     progress:(CGFloat)progress {
+
+    self.moving = YES;
+
+    self.lastLog = 0;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] %{public}@ #%lu "
+        "TRANSITION BEGIN | %{public}@ | %.1f%%",
+        self.name,
+        (unsigned long)self.identifier,
+        self.directionName,
+        progress * 100.0
+    );
+}
+
+- (void)endMovementWithProgress:(CGFloat)progress {
+
+    if (!self.moving) {
+
+        return;
+    }
+
+    self.moving = NO;
+
+    NSString *state;
+
+    if (progress >= 0.995) {
+
+        state = @"FULL WIDTH";
+
+    } else if (progress <= 0.05) {
+
+        state = @"ICON SIZE";
+
+    } else {
+
+        state = @"INTERMEDIATE";
+    }
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] %{public}@ #%lu "
+        "MOVEMENT STOPPED | %{public}@ | %.1f%%",
+        self.name,
+        (unsigned long)self.identifier,
+        state,
+        progress * 100.0
+    );
+}
+
+#pragma mark - Display link
 
 - (void)tick:(CADisplayLink *)link {
 
@@ -387,58 +523,200 @@ static NSUInteger GNNextIdentifier = 0;
         return;
     }
 
-    if (self.outline &&
-        !CGRectEqualToRect(
-            self.outline.frame,
-            view.bounds
-        )) {
-
-        [CATransaction begin];
-
-        [CATransaction setDisableActions:YES];
-
-        self.outline.frame = view.bounds;
-
-        [CATransaction commit];
-    }
-
-    if (!GN_SAMPLE_PRESENTATION) {
-
-        return;
-    }
-
-    if (now - self.lastSample <
-        GN_SAMPLE_INTERVAL) {
-
-        return;
-    }
-
-    self.lastSample = now;
-
-    CGRect modelRect =
-        [view convertRect:view.bounds
-                   toView:view.window];
-
-    CGRect presentationRect = CGRectZero;
+    CGRect rect = CGRectZero;
 
     BOOL available =
-        [self getPresentationRect:&presentationRect];
+        [self getPresentationRect:&rect];
 
-    NSString *presentationString =
-        available
-        ? NSStringFromCGRect(presentationRect)
-        : @"unavailable";
+    if (!available) {
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] %{public}@ #%lu +%.0fms "
-        "MODEL=%{public}@ DISPLAY=%{public}@",
-        self.name,
-        (unsigned long)self.identifier,
-        elapsed * 1000.0,
-        NSStringFromCGRect(modelRect),
-        presentationString
-    );
+        if (!self.unavailableReported) {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] %{public}@ #%lu "
+                "PRESENTATION UNAVAILABLE",
+                self.name,
+                (unsigned long)self.identifier
+            );
+
+            self.unavailableReported = YES;
+        }
+
+        [self hideOutline];
+
+        self.previousRectValid = NO;
+
+        return;
+    }
+
+    self.unavailableReported = NO;
+
+    CGRect windowBounds = view.window.bounds;
+
+    CGFloat windowWidth =
+        CGRectGetWidth(windowBounds);
+
+    if (windowWidth <= GN_ICON_WIDTH) {
+
+        return;
+    }
+
+    // Не показываем рамки для представлений,
+    // полностью находящихся за пределами экрана.
+
+    if (!CGRectIntersectsRect(rect, windowBounds)) {
+
+        if (self.moving) {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] %{public}@ #%lu OFFSCREEN",
+                self.name,
+                (unsigned long)self.identifier
+            );
+        }
+
+        self.moving = NO;
+
+        self.previousRectValid = NO;
+
+        [self hideOutline];
+
+        return;
+    }
+
+    CGFloat progress =
+        [self progressForRect:rect
+                 windowWidth:windowWidth];
+
+    self.lastProgress = progress;
+
+    if (!self.previousRectValid) {
+
+        self.previousRect = rect;
+
+        self.previousRectValid = YES;
+
+        return;
+    }
+
+    CGFloat deltaWidth =
+        CGRectGetWidth(rect) -
+        CGRectGetWidth(self.previousRect);
+
+    CGFloat deltaHeight =
+        CGRectGetHeight(rect) -
+        CGRectGetHeight(self.previousRect);
+
+    CGFloat deltaX =
+        CGRectGetMinX(rect) -
+        CGRectGetMinX(self.previousRect);
+
+    CGFloat deltaY =
+        CGRectGetMinY(rect) -
+        CGRectGetMinY(self.previousRect);
+
+    CGFloat threshold =
+        GN_MOVEMENT_THRESHOLD;
+
+    BOOL changed =
+        fabs(deltaWidth) > threshold ||
+        fabs(deltaHeight) > threshold ||
+        fabs(deltaX) > threshold ||
+        fabs(deltaY) > threshold;
+
+    self.previousRect = rect;
+
+    if (changed) {
+
+        NSInteger previousDirection =
+            self.direction;
+
+        if (deltaWidth > threshold) {
+
+            self.direction = 1;
+
+        } else if (deltaWidth < -threshold) {
+
+            self.direction = -1;
+
+        } else {
+
+            self.direction = 0;
+        }
+
+        self.lastMovement = now;
+
+        if (!self.moving) {
+
+            [self beginMovementWithRect:rect
+                               progress:progress];
+
+        } else if (
+            previousDirection != 0 &&
+            self.direction != 0 &&
+            previousDirection != self.direction
+        ) {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] %{public}@ #%lu "
+                "DIRECTION CHANGED -> %{public}@",
+                self.name,
+                (unsigned long)self.identifier,
+                self.directionName
+            );
+        }
+
+        if (progress > 0.01 &&
+            progress < 0.995) {
+
+            [self showOutline];
+
+        } else {
+
+            [self hideOutline];
+        }
+
+        if (now - self.lastLog >= GN_LOG_INTERVAL) {
+
+            self.lastLog = now;
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] %{public}@ #%lu "
+                "%{public}@ | P=%.1f%% | "
+                "x=%.1f y=%.1f w=%.1f h=%.1f",
+                self.name,
+                (unsigned long)self.identifier,
+                self.directionName,
+                progress * 100.0,
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.width,
+                rect.size.height
+            );
+        }
+
+    } else {
+
+        if (self.moving &&
+            now - self.lastMovement > 0.20) {
+
+            [self endMovementWithProgress:progress];
+        }
+
+        // Во время короткой остановки пальца
+        // оставляем рамку в промежуточном состоянии.
+
+        if (progress >= 0.995 ||
+            progress <= 0.01 ||
+            now - self.lastMovement > 1.0) {
+
+            [self hideOutline];
+        }
+    }
 }
 
 #pragma mark - Cleanup
@@ -451,9 +729,6 @@ static NSUInteger GNNextIdentifier = 0;
     }
 
     self.stopped = YES;
-
-    CFTimeInterval elapsed =
-        CACurrentMediaTime() - self.startTime;
 
     [self.displayLink invalidate];
 
@@ -472,11 +747,11 @@ static NSUInteger GNNextIdentifier = 0;
     os_log(
         OS_LOG_DEFAULT,
         "[Genie15] %{public}@ #%lu %{public}@ "
-        "duration=%.1fms",
+        "lastProgress=%.1f%%",
         self.name,
         (unsigned long)self.identifier,
         reason,
-        elapsed * 1000.0
+        self.lastProgress * 100.0
     );
 }
 

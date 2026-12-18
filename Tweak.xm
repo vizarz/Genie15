@@ -8,7 +8,7 @@
 #import "GNIconPreview.h"
 #import "GNTransitionProbe.h"
 
-#define GN_VERSION "0.0.5"
+#define GN_VERSION "0.0.6"
 
 #pragma mark - Interfaces
 
