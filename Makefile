@@ -11,7 +11,8 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = Genie15
 
 Genie15_FILES = Tweak.xm \
-                GNGenieAnimator.m
+                GNGenieAnimator.m \
+                GNIconPreview.m
 
 Genie15_CFLAGS = -fobjc-arc
 

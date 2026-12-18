@@ -32,4 +32,7 @@ typedef NS_ENUM(NSInteger, GNAnimationStyle) {
 
 + (void)runDemoInView:(UIView *)hostView;
 
++ (UIImage *)demoImageWithSize:(CGSize)size
+                         style:(GNAnimationStyle)style;
+
 @end
