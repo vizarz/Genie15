@@ -6,8 +6,9 @@
 
 #import "GNGenieAnimator.h"
 #import "GNIconPreview.h"
+#import "GNTransitionProbe.h"
 
-#define GN_VERSION "0.0.4"
+#define GN_VERSION "0.0.5"
 
 #pragma mark - Interfaces
 
@@ -17,7 +18,13 @@
 @interface SBZoomView : UIView
 @end
 
-#pragma mark - Home screen integration
+@interface SBAppSwitcherPageView : UIView
+@end
+
+@interface SBFluidSwitcherItemContainer : UIView
+@end
+
+#pragma mark - Home screen
 
 %group GNHomeScreen
 
@@ -27,11 +34,6 @@
 
     %orig;
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] Home screen appeared"
-    );
-
     if (!self.isViewLoaded) {
 
         return;
@@ -39,13 +41,18 @@
 
     [[GNIconPreview sharedInstance]
         installInView:self.view];
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] Home screen appeared"
+    );
 }
 
 %end
 
 %end
 
-#pragma mark - Zoom view diagnostics
+#pragma mark - Zoom view
 
 %group GNZoomDiagnostics
 
@@ -57,28 +64,68 @@
 
     if (self.window) {
 
-        CGRect screenRect =
-            [self convertRect:self.bounds
-                       toView:self.window];
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] ZOOM ATTACHED | frame: %{public}@",
-            NSStringFromCGRect(screenRect)
-        );
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] ZOOM PARENT: %{public}@",
-            NSStringFromClass(self.superview.class)
-        );
+        [GNTransitionProbe
+            attachToView:self
+                    type:GNProbeTypeZoom];
 
     } else {
 
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] ZOOM DETACHED"
-        );
+        [GNTransitionProbe
+            detachFromView:self];
+    }
+}
+
+%end
+
+%end
+
+#pragma mark - App switcher page
+
+%group GNPageDiagnostics
+
+%hook SBAppSwitcherPageView
+
+- (void)didMoveToWindow {
+
+    %orig;
+
+    if (self.window) {
+
+        [GNTransitionProbe
+            attachToView:self
+                    type:GNProbeTypePage];
+
+    } else {
+
+        [GNTransitionProbe
+            detachFromView:self];
+    }
+}
+
+%end
+
+%end
+
+#pragma mark - Fluid switcher container
+
+%group GNContainerDiagnostics
+
+%hook SBFluidSwitcherItemContainer
+
+- (void)didMoveToWindow {
+
+    %orig;
+
+    if (self.window) {
+
+        [GNTransitionProbe
+            attachToView:self
+                    type:GNProbeTypeContainer];
+
+    } else {
+
+        [GNTransitionProbe
+            detachFromView:self];
     }
 }
 
@@ -110,45 +157,78 @@
 
             os_log(
                 OS_LOG_DEFAULT,
-                "[Genie15] Home screen hook initialized"
-            );
-
-        } else {
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] Home screen class unavailable"
+                "[Genie15] Home screen initialized"
             );
         }
 
         Class zoomClass =
-            NSClassFromString(@"SBZoomView");
+            NSClassFromString(
+                @"SBZoomView"
+            );
 
         if (zoomClass &&
-            [zoomClass isSubclassOfClass:[UIView class]]) {
+            [zoomClass isSubclassOfClass:
+                [UIView class]]) {
 
             %init(GNZoomDiagnostics);
 
             os_log(
                 OS_LOG_DEFAULT,
-                "[Genie15] Zoom diagnostics initialized"
+                "[Genie15] GREEN - SBZoomView enabled"
+            );
+        }
+
+        Class pageClass =
+            NSClassFromString(
+                @"SBAppSwitcherPageView"
+            );
+
+        if (pageClass &&
+            [pageClass isSubclassOfClass:
+                [UIView class]]) {
+
+            %init(GNPageDiagnostics);
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] CYAN - Page view enabled"
             );
 
         } else {
 
             os_log(
                 OS_LOG_DEFAULT,
-                "[Genie15] SBZoomView unavailable or unsupported"
+                "[Genie15] Page view unsupported"
             );
         }
 
-        Class iconImageClass =
-            NSClassFromString(@"SBIconImageView");
+        Class containerClass =
+            NSClassFromString(
+                @"SBFluidSwitcherItemContainer"
+            );
+
+        if (containerClass &&
+            [containerClass isSubclassOfClass:
+                [UIView class]]) {
+
+            %init(GNContainerDiagnostics);
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] ORANGE - Container enabled"
+            );
+
+        } else {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] Container unsupported"
+            );
+        }
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] SBIconImageView: %{public}@",
-            iconImageClass ? @"YES" : @"NO"
+            "[Genie15] Initialization completed"
         );
     }
 }

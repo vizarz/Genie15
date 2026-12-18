@@ -12,7 +12,8 @@ TWEAK_NAME = Genie15
 
 Genie15_FILES = Tweak.xm \
                 GNGenieAnimator.m \
-                GNIconPreview.m
+                GNIconPreview.m \
+                GNTransitionProbe.m
 
 Genie15_CFLAGS = -fobjc-arc
 
