@@ -13,27 +13,22 @@
 
 #pragma mark - Configuration
 
-// Размер тестовой сетки.
+// Плотность нативной сетки.
 
-#define GN_NATIVE_COLUMNS 6
-#define GN_NATIVE_ROWS 24
+#define GN_NATIVE_COLUMNS 8
+#define GN_NATIVE_ROWS 32
 
-// Продолжительность отдельных этапов.
+// Тестовые продолжительности анимаций.
 
-#define GN_INITIAL_HOLD 0.4
-#define GN_DEFORM_DURATION 1.25
-#define GN_DEFORM_HOLD 0.4
-#define GN_RETURN_DURATION 1.25
-#define GN_FINAL_HOLD 0.3
+#define GN_MAC_OPEN_DURATION 1.05
+#define GN_MAC_CLOSE_DURATION 1.05
 
-// Интенсивность деформации.
+#define GN_IOS_OPEN_DURATION 0.72
+#define GN_IOS_CLOSE_DURATION 0.72
 
-#define GN_SQUEEZE 0.82
-#define GN_BEND 0.22
-#define GN_STRETCH 0.55
+// Пауза в полностью открытом состоянии.
 
-#pragma mark - Mesh structures
-
+#define GN_OPEN_HOLD 0.65
 // Соответствует:
 // CAPoint3D=ddd
 
@@ -117,6 +112,22 @@ static inline CGFloat GNNativeSmooth(CGFloat x) {
 
     return x * x * (3.0 - 2.0 * x);
 }
+static inline CGFloat GNNativeLerp(
+    CGFloat a,
+    CGFloat b,
+    CGFloat t
+) {
+
+    return a + (b - a) * t;
+}
+
+static inline CGFloat GNNativeSmoother(CGFloat x) {
+
+    x = GNNativeClamp(x);
+
+    return x * x * x *
+        (x * (x * 6.0 - 15.0) + 10.0);
+}
 
 #pragma mark - Runtime validation
 
@@ -189,6 +200,24 @@ static BOOL GNCheckStructureMethod(
 
 @property (nonatomic, assign)
     BOOL running;
+    
+@property (nonatomic, assign)
+    CGRect sourceRect;
+
+@property (nonatomic, assign)
+    CGRect targetRect;
+
+@property (nonatomic, assign)
+    CGSize canvasSize;
+
+@property (nonatomic, assign)
+    GNAnimationStyle style;
+
+@property (nonatomic, assign)
+    NSTimeInterval openingDuration;
+
+@property (nonatomic, assign)
+    NSTimeInterval closingDuration;
 
 @end
 
@@ -274,49 +303,195 @@ static GNNativeMesh *GNActiveDemo = nil;
 
 #pragma mark - Geometry
 
+#pragma mark - Native Genie Geometry
+
 - (GNNativeVertex)vertexForU:(CGFloat)u
                           v:(CGFloat)v
                    strength:(CGFloat)strength {
 
     GNNativeVertex vertex = {0};
 
-    // Исходное положение на поверхности.
+    // Исходная текстура всегда занимает
+    // нормализованное пространство 0...1.
 
     vertex.from = CGPointMake(u, v);
 
-    CGFloat s = GNNativeClamp(strength);
+    // 0 = полностью открыто.
+    // 1 = полностью свёрнуто.
 
-    // Влияние на вершины усиливается
-    // ближе к нижнему краю.
+    CGFloat p = GNNativeClamp(strength);
+
+    CGRect source = self.sourceRect;
+
+    CGRect target = self.targetRect;
+
+    CGFloat canvasWidth =
+        self.canvasSize.width;
+
+    CGFloat canvasHeight =
+        self.canvasSize.height;
+
+    if (canvasWidth <= 0.0 ||
+        canvasHeight <= 0.0) {
+
+        vertex.to.x = u;
+
+        vertex.to.y = v;
+
+        vertex.to.z = 0.0;
+
+        return vertex;
+    }
+
+    BOOL macStyle =
+        self.style == GNAnimationStyleMacOS;
+
+    BOOL targetBelow =
+        CGRectGetMidY(target) >=
+        CGRectGetMidY(source);
+
+    // Параметры двух стилей.
+
+    CGFloat delay =
+        macStyle ? 0.52 : 0.24;
+
+    CGFloat verticalStrength =
+        macStyle ? 0.68 : 0.30;
+
+    CGFloat bendStrength =
+        macStyle ? 0.10 : 0.035;
+
+    CGFloat edgeStrength =
+        macStyle ? 0.035 : 0.012;
+
+    // Вершины, расположенные ближе к иконке,
+    // начинают деформироваться раньше.
 
     CGFloat influence =
-        v * v * (3.0 - 2.0 * v);
+        targetBelow ? v : 1.0 - v;
 
-    // Нелинейное сужение поверхности.
+    CGFloat localProgress =
+        GNNativeClamp(
+            (p - (1.0 - influence) * delay)
+            / (1.0 - delay)
+        );
 
-    CGFloat squeeze =
-        1.0 - GN_SQUEEZE * s * influence;
+    CGFloat horizontalProgress =
+        macStyle
+        ? GNNativeSmoother(localProgress)
+        : GNNativeSmooth(localProgress);
 
-    // Смещение центра вправо.
+    CGFloat verticalProgress =
+        GNNativeSmooth(p);
+
+    CGFloat wave =
+        sin(M_PI * p);
+
+    // Текущая ширина ряда сетки.
+
+    CGFloat width =
+        GNNativeLerp(
+            CGRectGetWidth(source),
+            CGRectGetWidth(target),
+            horizontalProgress
+        );
+
+    // Центр текущего ряда.
 
     CGFloat centerX =
-        0.5 + GN_BEND * s * influence;
+        GNNativeLerp(
+            CGRectGetMidX(source),
+            CGRectGetMidX(target),
+            horizontalProgress
+        );
+
+    // Дополнительное искривление.
+
+    CGFloat horizontalDistance =
+        CGRectGetMidX(target) -
+        CGRectGetMidX(source);
+
+    CGFloat bend =
+        wave *
+        sin(M_PI * influence) *
+        horizontalDistance *
+        bendStrength;
+
+    centerX += bend;
+
+    // Ограничиваем смещение центра
+    // границами полотна.
+
+    centerX = fmax(
+        width * 0.5,
+        fmin(
+            canvasWidth - width * 0.5,
+            centerX
+        )
+    );
 
     CGFloat x =
-        centerX + (u - 0.5) * squeeze;
+        centerX + (u - 0.5) * width;
+
+    // Изменение высоты поверхности.
+
+    CGFloat height =
+        GNNativeLerp(
+            CGRectGetHeight(source),
+            CGRectGetHeight(target),
+            verticalProgress
+        );
+
+    CGFloat top =
+        GNNativeLerp(
+            CGRectGetMinY(source),
+            CGRectGetMinY(target),
+            verticalProgress
+        );
 
     // Вертикальное вытягивание.
 
+    CGFloat orientedV =
+        targetBelow ? v : 1.0 - v;
+
+    CGFloat warpedV =
+        orientedV +
+        verticalStrength *
+        wave *
+        orientedV *
+        (1.0 - orientedV);
+
+    CGFloat finalV =
+        targetBelow
+        ? warpedV
+        : 1.0 - warpedV;
+
     CGFloat y =
-        v +
-        GN_STRETCH *
-        s *
-        v *
-        (1.0 - v);
+        top + height * finalV;
 
-    vertex.to.x = x;
+    // Дополнительная кривизна
+    // горизонтальных линий сетки.
 
-    vertex.to.y = y;
+    CGFloat horizontalCurve =
+        4.0 * u * (1.0 - u);
+
+    CGFloat edgeCurve =
+        horizontalCurve *
+        sin(M_PI * v) *
+        wave *
+        height *
+        edgeStrength;
+
+    y += targetBelow
+        ? edgeCurve
+        : -edgeCurve;
+
+    // Возвращаем координаты в нормализованную
+    // систему Core Animation.
+
+    vertex.to.x = x / canvasWidth;
+
+    vertex.to.y = y / canvasHeight;
 
     vertex.to.z = 0.0;
 
@@ -504,14 +679,61 @@ static GNNativeMesh *GNActiveDemo = nil;
 
     return YES;
 }
+#pragma mark - Progress control
 
+- (void)updateProgress:(CGFloat)progress {
+
+    CGFloat p =
+        GNNativeClamp(progress);
+
+    if (!self.demoLayer) {
+
+        return;
+    }
+
+    if (fabs(p - self.lastStrength) < 0.0001) {
+
+        return;
+    }
+
+    if (![self applyStrength:p]) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] Native progress update failed"
+        );
+
+        [self finish];
+
+        return;
+    }
+
+    // Плавное появление из иконки
+    // и исчезновение в конце сворачивания.
+
+    CGFloat visibility =
+        GNNativeSmooth(
+            (1.0 - p) / 0.10
+        );
+
+    [CATransaction begin];
+
+    [CATransaction setDisableActions:YES];
+
+    self.demoLayer.opacity = (float)visibility;
+
+    [CATransaction commit];
+}
 #pragma mark - Demo entry point
 
-+ (void)runDemoInView:(UIView *)view {
++ (void)runDemoInView:(UIView *)view
+           targetRect:(CGRect)targetRect
+                style:(GNAnimationStyle)style {
 
     if (!view ||
         !view.window ||
-        CGRectIsEmpty(view.bounds)) {
+        CGRectIsEmpty(view.bounds) ||
+        CGRectIsEmpty(targetRect)) {
 
         return;
     }
@@ -525,21 +747,60 @@ static GNNativeMesh *GNActiveDemo = nil;
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] NATIVE API validation FAILED"
+            "[Genie15] Native Mesh API unsupported"
         );
 
         return;
     }
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] NATIVE API validation PASSED"
-    );
-
     GNNativeMesh *animator =
         [[GNNativeMesh alloc] init];
 
+    animator.style = style;
+
+    animator.canvasSize = view.bounds.size;
+
+    animator.targetRect = CGRectOffset(
+        targetRect,
+        -CGRectGetMinX(view.bounds),
+        -CGRectGetMinY(view.bounds)
+    );
+
+    CGFloat width =
+        CGRectGetWidth(view.bounds);
+
+    CGFloat height =
+        CGRectGetHeight(view.bounds);
+
+    animator.sourceRect = CGRectMake(
+        12.0,
+        38.0,
+        width - 24.0,
+        height - 76.0
+    );
+
+    BOOL macStyle =
+        style == GNAnimationStyleMacOS;
+
+    animator.openingDuration =
+        macStyle
+        ? GN_MAC_OPEN_DURATION
+        : GN_IOS_OPEN_DURATION;
+
+    animator.closingDuration =
+        macStyle
+        ? GN_MAC_CLOSE_DURATION
+        : GN_IOS_CLOSE_DURATION;
+
     GNActiveDemo = animator;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] FULL NATIVE | "
+        "style=%{public}@ target=%{public}@",
+        macStyle ? @"macOS" : @"iOS",
+        NSStringFromCGRect(targetRect)
+    );
 
     @try {
 
@@ -549,9 +810,7 @@ static GNNativeMesh *GNActiveDemo = nil;
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] NATIVE setup exception: "
-            "%{public}@ | %{public}@",
-            exception.name,
+            "[Genie15] Native setup exception: %{public}@",
             exception.reason
         );
 
@@ -576,37 +835,16 @@ static GNNativeMesh *GNActiveDemo = nil;
 
     self.lastStrength = -1.0;
 
-    CGFloat width =
-        CGRectGetWidth(view.bounds);
-
-    CGFloat height =
-        CGRectGetHeight(view.bounds);
-
-    if (width < 100.0 ||
-        height < 200.0) {
-
-        [self finish];
-
-        return;
-    }
-
-    CGRect rect = CGRectMake(
-        24.0,
-        60.0,
-        width - 48.0,
-        height - 120.0
-    );
-
     UIImage *image =
         [GNGenieAnimator
-            demoImageWithSize:rect.size
-                        style:GNAnimationStyleMacOS];
+            demoImageWithSize:self.sourceRect.size
+                        style:self.style];
 
     if (!image.CGImage) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] NATIVE image creation failed"
+            "[Genie15] Native image creation failed"
         );
 
         [self finish];
@@ -616,7 +854,13 @@ static GNNativeMesh *GNActiveDemo = nil;
 
     CALayer *layer = [CALayer layer];
 
-    layer.frame = rect;
+    // Теперь сам слой занимает всю область
+    // домашнего экрана.
+    //
+    // За фактическое положение текстуры
+    // полностью отвечает Mesh Transform.
+
+    layer.frame = view.bounds;
 
     layer.contents =
         (__bridge id)image.CGImage;
@@ -630,18 +874,19 @@ static GNNativeMesh *GNActiveDemo = nil;
 
     layer.masksToBounds = NO;
 
+    // Убираем резкое появление карточки.
+
+    layer.opacity = 0.0f;
+
     self.demoLayer = layer;
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] NATIVE creating identity mesh"
-    );
+    // Начинаем строго с геометрии иконки.
 
-    if (![self applyStrength:0.0]) {
+    if (![self applyStrength:1.0]) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] NATIVE identity mesh FAILED"
+            "[Genie15] Native initial mesh failed"
         );
 
         [self finish];
@@ -649,23 +894,25 @@ static GNNativeMesh *GNActiveDemo = nil;
         return;
     }
 
-    id assignedMesh =
-        [layer meshTransform];
+    if (![layer meshTransform]) {
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] NATIVE mesh assigned: %{public}@",
-        assignedMesh ? @"YES" : @"NO"
-    );
-
-    if (!assignedMesh) {
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] Native mesh assignment failed"
+        );
 
         [self finish];
 
         return;
     }
 
+    [CATransaction begin];
+
+    [CATransaction setDisableActions:YES];
+
     [view.layer addSublayer:layer];
+
+    [CATransaction commit];
 
     self.running = YES;
 
@@ -682,16 +929,14 @@ static GNNativeMesh *GNActiveDemo = nil;
 
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] NATIVE START | "
-        "grid=%dx%d | vertices=%d | faces=%d",
+        "[Genie15] FULL NATIVE START | "
+        "grid=%dx%d | vertices=%d",
         GN_NATIVE_COLUMNS,
         GN_NATIVE_ROWS,
         (GN_NATIVE_COLUMNS + 1) *
-        (GN_NATIVE_ROWS + 1),
-        GN_NATIVE_COLUMNS * GN_NATIVE_ROWS
+        (GN_NATIVE_ROWS + 1)
     );
 }
-
 #pragma mark - Display Link
 
 - (void)tick:(CADisplayLink *)link {
@@ -716,86 +961,69 @@ static GNNativeMesh *GNActiveDemo = nil;
             CFTimeInterval elapsed =
                 CACurrentMediaTime() - self.startTime;
 
-            CGFloat strength = 0.0;
+            CGFloat openEnd =
+                self.openingDuration;
 
-            CGFloat deformStart =
-                GN_INITIAL_HOLD;
+            CGFloat closeStart =
+                openEnd + GN_OPEN_HOLD;
 
-            CGFloat deformEnd =
-                deformStart + GN_DEFORM_DURATION;
+            CGFloat closeEnd =
+                closeStart + self.closingDuration;
 
-            CGFloat returnStart =
-                deformEnd + GN_DEFORM_HOLD;
+            CGFloat progress = 0.0;
 
-            CGFloat returnEnd =
-                returnStart + GN_RETURN_DURATION;
+            // Открытие из иконки.
 
-            CGFloat finishTime =
-                returnEnd + GN_FINAL_HOLD;
-
-            if (elapsed < deformStart) {
-
-                strength = 0.0;
-
-            } else if (elapsed < deformEnd) {
+            if (elapsed < openEnd) {
 
                 CGFloat t =
-                    (elapsed - deformStart)
-                    / GN_DEFORM_DURATION;
+                    elapsed / self.openingDuration;
 
-                strength = GNNativeSmooth(t);
+                progress = 1.0 - GNNativeClamp(t);
 
-            } else if (elapsed < returnStart) {
+            }
 
-                strength = 1.0;
+            // Полностью открытое состояние.
 
-            } else if (elapsed < returnEnd) {
+            else if (elapsed < closeStart) {
+
+                progress = 0.0;
+
+            }
+
+            // Закрытие обратно в иконку.
+
+            else if (elapsed < closeEnd) {
 
                 CGFloat t =
-                    (elapsed - returnStart)
-                    / GN_RETURN_DURATION;
+                    (elapsed - closeStart)
+                    / self.closingDuration;
 
-                strength =
-                    1.0 - GNNativeSmooth(t);
+                progress = GNNativeClamp(t);
 
-            } else {
+            }
 
-                strength = 0.0;
+            // Завершение.
+
+            else {
+
+                [self updateProgress:1.0];
+
+                [self finish];
+
+                return;
             }
 
             self.frameCount++;
 
-            // Не пересоздаём сетку,
-            // когда поверхность не меняется.
-
-            if (fabs(strength - self.lastStrength)
-                > 0.0001) {
-
-                if (![self applyStrength:strength]) {
-
-                    os_log(
-                        OS_LOG_DEFAULT,
-                        "[Genie15] NATIVE update failed"
-                    );
-
-                    [self finish];
-
-                    return;
-                }
-            }
-
-            if (elapsed >= finishTime) {
-
-                [self finish];
-            }
+            [self updateProgress:progress];
 
         } @catch (NSException *exception) {
 
             os_log(
                 OS_LOG_DEFAULT,
-                "[Genie15] NATIVE tick exception: "
-                "%{public}@ | %{public}@",
-                exception.name,
+                "[Genie15] Native animation exception: "
+                "%{public}@",
                 exception.reason
             );
 
@@ -803,7 +1031,6 @@ static GNNativeMesh *GNActiveDemo = nil;
         }
     }
 }
-
 #pragma mark - Cleanup
 
 - (void)finish {

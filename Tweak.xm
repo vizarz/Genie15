@@ -7,7 +7,7 @@
 #import "GNIconPreview.h"
 #import "GNNativeMesh.h"
 
-#define GN_VERSION "0.0.9"
+#define GN_VERSION "0.0.10"
 
 @interface SBHomeScreenViewController : UIViewController
 @end

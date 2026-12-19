@@ -379,58 +379,11 @@
     }
 
     if (self.busy ||
-        !self.hostView.window) {
+        !self.hostView.window ||
+        [GNNativeMesh isRunning]) {
 
         return;
     }
-
-    if (self.previewMode == 0) {
-
-        if ([GNNativeMesh isRunning]) {
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] Native demo already running"
-            );
-
-            return;
-        }
-
-        self.previewMode = 1;
-        self.busy = YES;
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] Starting NATIVE renderer test"
-        );
-
-        [GNNativeMesh runDemoInView:self.hostView];
-
-        __weak GNIconPreview *weakSelf = self;
-
-        dispatch_after(
-
-            dispatch_time(
-                DISPATCH_TIME_NOW,
-                (int64_t)(3.2 * NSEC_PER_SEC)
-            ),
-
-            dispatch_get_main_queue(),
-
-            ^{
-
-                weakSelf.busy = NO;
-
-            }
-        );
-
-        return;
-    }
-
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] Preview gesture recognized"
-    );
 
     CGPoint point =
         [gesture locationInView:self.hostView];
@@ -448,37 +401,35 @@
         return;
     }
 
-    CGRect target =
+    CGRect targetRect =
         [self targetRectForIcon:icon];
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] Target: %{public}@",
-        NSStringFromCGRect(target)
-    );
+    if (CGRectIsEmpty(targetRect)) {
 
-    NSInteger mode = self.previewMode;
-
-    self.previewMode = (self.previewMode + 1) % 4;
-
-    self.useMesh = mode < 2;
+        return;
+    }
 
     GNAnimationStyle style =
-        (mode == 0 || mode == 2)
-        ? GNAnimationStyleMacOS
-        : GNAnimationStyleIOS;
+        self.nextStyle;
+
+    self.nextStyle =
+        style == GNAnimationStyleMacOS
+        ? GNAnimationStyleIOS
+        : GNAnimationStyleMacOS;
 
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] Renderer: %{public}@ | Style: %{public}@",
-        self.useMesh ? @"MESH" : @"CLASSIC",
+        "[Genie15] Native preview | "
+        "target=%{public}@ style=%{public}@",
+        NSStringFromCGRect(targetRect),
         style == GNAnimationStyleMacOS
-            ? @"macOS"
-            : @"iOS"
+        ? @"macOS"
+        : @"iOS"
     );
 
-    [self startPreviewWithTarget:target
-                           style:style];
+    [GNNativeMesh runDemoInView:self.hostView
+                    targetRect:targetRect
+                         style:style];
 }
 
 #pragma mark - Preview animation
