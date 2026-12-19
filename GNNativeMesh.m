@@ -3,12 +3,39 @@
 
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
+
 #import <objc/runtime.h>
 #import <os/log.h>
+
 #import <math.h>
 #import <string.h>
+#import <stdint.h>
 
-#pragma mark - Experimental mesh types
+#pragma mark - Configuration
+
+// Размер тестовой сетки.
+
+#define GN_NATIVE_COLUMNS 6
+#define GN_NATIVE_ROWS 24
+
+// Продолжительность отдельных этапов.
+
+#define GN_INITIAL_HOLD 0.4
+#define GN_DEFORM_DURATION 1.25
+#define GN_DEFORM_HOLD 0.4
+#define GN_RETURN_DURATION 1.25
+#define GN_FINAL_HOLD 0.3
+
+// Интенсивность деформации.
+
+#define GN_SQUEEZE 0.82
+#define GN_BEND 0.22
+#define GN_STRETCH 0.55
+
+#pragma mark - Mesh structures
+
+// Соответствует:
+// CAPoint3D=ddd
 
 typedef struct {
 
@@ -16,102 +43,126 @@ typedef struct {
     CGFloat y;
     CGFloat z;
 
-} GNMeshPoint3D;
+} GNPoint3D;
+
+// Соответствует:
+// CAMeshVertex={CGPoint=dd}{CAPoint3D=ddd}
 
 typedef struct {
 
     CGPoint from;
 
-    GNMeshPoint3D to;
+    GNPoint3D to;
 
-} GNMeshVertex;
+} GNNativeVertex;
 
-#pragma mark - Configuration
+// Соответствует:
+// CAMeshFace=[4I][4f]
 
-#define GN_NATIVE_ROWS 24
-#define GN_NATIVE_COLUMNS 6
+typedef struct {
 
-#define GN_NATIVE_DURATION 2.8
+    uint32_t indices[4];
 
-#pragma mark - Helpers
+    float weights[4];
 
-static BOOL GNIsIntegerType(const char *type) {
+} GNNativeFace;
 
-    if (!type || !type[0]) {
+// Проверка размеров на этапе компиляции.
+
+_Static_assert(
+    sizeof(GNNativeVertex) == 40,
+    "Invalid mesh vertex size"
+);
+
+_Static_assert(
+    sizeof(GNNativeFace) == 32,
+    "Invalid mesh face size"
+);
+
+#pragma mark - Private API declarations
+
+@protocol GNMutableMeshAPI <NSObject>
+
+- (void)addVertex:(GNNativeVertex)vertex;
+
+- (void)addFace:(GNNativeFace)face;
+
+- (NSUInteger)vertexCount;
+
+- (NSUInteger)faceCount;
+
+- (void)replaceVertexAtIndex:(NSUInteger)index
+                  withVertex:(GNNativeVertex)vertex;
+
+@end
+
+@interface CALayer (GNNativeMeshAPI)
+
+- (void)setMeshTransform:(id)mesh;
+
+- (id)meshTransform;
+
+@end
+
+#pragma mark - Math
+
+static inline CGFloat GNNativeClamp(CGFloat x) {
+
+    return fmax(0.0, fmin(1.0, x));
+}
+
+static inline CGFloat GNNativeSmooth(CGFloat x) {
+
+    x = GNNativeClamp(x);
+
+    return x * x * (3.0 - 2.0 * x);
+}
+
+#pragma mark - Runtime validation
+
+static BOOL GNCheckStructureMethod(
+    Class cls,
+    SEL selector,
+    const char *expectedType,
+    NSUInteger expectedSize
+) {
+
+    if (!cls) {
 
         return NO;
     }
 
-    return type[1] == '\0' &&
-        strchr("qQ", type[0]) != NULL;
-}
+    NSMethodSignature *signature =
+        [cls instanceMethodSignatureForSelector:selector];
 
-static BOOL GNIsVertexType(const char *type) {
+    if (!signature ||
+        signature.numberOfArguments != 3 ||
+        signature.methodReturnType[0] != 'v') {
 
-    if (!type || type[0] != '{') {
+        return NO;
+    }
+
+    const char *argument =
+        [signature getArgumentTypeAtIndex:2];
+
+    if (!argument ||
+        strcmp(argument, expectedType) != 0) {
 
         return NO;
     }
 
     NSUInteger size = 0;
-    NSUInteger alignment = 0;
 
     NSGetSizeAndAlignment(
-        type,
+        argument,
         &size,
-        &alignment
+        NULL
     );
 
-    if (size != sizeof(GNMeshVertex) ||
-        alignment != __alignof__(GNMeshVertex)) {
-
-        return NO;
-    }
-
-    // Ожидаем структуру с двумя компонентами:
-    // CGPoint и трёхмерная точка из CGFloat.
-
-    const char *fields = strchr(type, '=');
-
-    if (!fields) {
-
-        return NO;
-    }
-
-    fields++;
-
-    if (*fields != '{') {
-
-        return NO;
-    }
-
-    const char *first = strchr(fields, '=');
-
-    if (!first ||
-        strncmp(first + 1, "dd}", 3) != 0) {
-
-        return NO;
-    }
-
-    const char *secondStruct = first + 4;
-
-    if (*secondStruct != '{') {
-
-        return NO;
-    }
-
-    const char *second = strchr(secondStruct, '=');
-
-    if (!second ||
-        strcmp(second + 1, "ddd}}") != 0) {
-
-        return NO;
-    }
-
-    return YES;
+    return size == expectedSize;
 }
 
-#pragma mark - Private interface
+#pragma mark - Private properties
 
 @interface GNNativeMesh ()
 
@@ -121,679 +172,374 @@ static BOOL GNIsVertexType(const char *type) {
 @property (nonatomic, strong)
     CADisplayLink *displayLink;
 
-@property (nonatomic, strong)
-    id baseMesh;
+@property (nonatomic, weak)
+    UIView *hostView;
 
 @property (nonatomic, assign)
     CFTimeInterval startTime;
 
 @property (nonatomic, assign)
-    NSUInteger vertexCount;
+    NSUInteger frameCount;
 
 @property (nonatomic, assign)
-    GNMeshVertex *originalVertices;
+    NSUInteger renderedCount;
+
+@property (nonatomic, assign)
+    CGFloat lastStrength;
 
 @property (nonatomic, assign)
     BOOL running;
-
-@property (nonatomic, assign)
-    NSUInteger frameCount;
 
 @end
 
 @implementation GNNativeMesh
 
-#pragma mark - Native Mesh API information
+static GNNativeMesh *GNActiveDemo = nil;
 
-+ (NSString *)signatureForClass:(Class)cls
-                           name:(NSString *)name
-                    classMethod:(BOOL)classMethod {
-
-    if (!cls) {
-
-        return @"CLASS MISSING";
-    }
-
-    SEL selector = NSSelectorFromString(name);
-
-    Method method =
-        classMethod
-        ? class_getClassMethod(cls, selector)
-        : class_getInstanceMethod(cls, selector);
-
-    if (!method) {
-
-        return @"MISSING";
-    }
-
-    const char *encoding =
-        method_getTypeEncoding(method);
-
-    if (!encoding) {
-
-        return @"NO ENCODING";
-    }
-
-    return [NSString stringWithUTF8String:encoding];
-}
-
-+ (void)printDiagnostics {
-
-    Class mesh =
-        NSClassFromString(@"CAMeshTransform");
-
-    Class mutableMesh =
-        NSClassFromString(@"CAMutableMeshTransform");
-
-    Class layer = [CALayer class];
-
-    NSMutableString *report =
-        [NSMutableString string];
-
-    [report appendString:
-        @"Native Mesh API | "];
-
-    [report appendFormat:
-        @"CAMeshTransform=%@ | ",
-        mesh ? @"YES" : @"NO"];
-
-    [report appendFormat:
-        @"CAMutableMeshTransform=%@ | ",
-        mutableMesh ? @"YES" : @"NO"];
-
-    NSString *factorySelector =
-        @"meshTransformWithVertexCount:vertices:faceCount:faces:";
-
-    NSString *initSelector =
-        @"initWithVertexCount:vertices:faceCount:faces:";
-
-    [report appendFormat:
-        @"FACTORY=%@ | ",
-        [self signatureForClass:mesh
-                          name:factorySelector
-                   classMethod:YES]];
-
-    [report appendFormat:
-        @"MUTABLE_FACTORY=%@ | ",
-        [self signatureForClass:mutableMesh
-                          name:factorySelector
-                   classMethod:YES]];
-
-    [report appendFormat:
-        @"INIT=%@ | ",
-        [self signatureForClass:mesh
-                          name:initSelector
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"COUNT=%@ | ",
-        [self signatureForClass:mesh
-                          name:@"vertexCount"
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"VERTEX=%@ | ",
-        [self signatureForClass:mesh
-                          name:@"vertexAtIndex:"
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"FACE=%@ | ",
-        [self signatureForClass:mesh
-                          name:@"faceAtIndex:"
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"REPLACE=%@ | ",
-        [self signatureForClass:mutableMesh
-                          name:@"replaceVertexAtIndex:withVertex:"
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"ADD_VERTEX=%@ | ",
-        [self signatureForClass:mutableMesh
-                          name:@"addVertex:"
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"ADD_FACE=%@ | ",
-        [self signatureForClass:mutableMesh
-                          name:@"addFace:"
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"LAYER_SET=%@ | ",
-        [self signatureForClass:layer
-                          name:@"setMeshTransform:"
-                   classMethod:NO]];
-
-    [report appendFormat:
-        @"LAYER_GET=%@",
-        [self signatureForClass:layer
-                          name:@"meshTransform"
-                   classMethod:NO]];
-
-    os_log_with_type(
-        OS_LOG_DEFAULT,
-        OS_LOG_TYPE_DEFAULT,
-        "[Genie15] NATIVE REPORT: %{public}@",
-        report
-    );
-
-    // Дополнительный вывод самых важных сигнатур.
-    // На случай обрезки длинной строки в Console.app.
-
-    dispatch_after(
-
-        dispatch_time(
-            DISPATCH_TIME_NOW,
-            (int64_t)(0.7 * NSEC_PER_SEC)
-        ),
-
-        dispatch_get_main_queue(),
-
-        ^{
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] FACTORY: %{public}@",
-                [self signatureForClass:mesh
-                                  name:factorySelector
-                           classMethod:YES]
-            );
-        }
-    );
-
-    dispatch_after(
-
-        dispatch_time(
-            DISPATCH_TIME_NOW,
-            (int64_t)(1.4 * NSEC_PER_SEC)
-        ),
-
-        dispatch_get_main_queue(),
-
-        ^{
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] VERTEX: %{public}@ | FACE: %{public}@",
-                [self signatureForClass:mesh
-                                  name:@"vertexAtIndex:"
-                           classMethod:NO],
-
-                [self signatureForClass:mesh
-                                  name:@"faceAtIndex:"
-                           classMethod:NO]
-            );
-        }
-    );
-
-    dispatch_after(
-
-        dispatch_time(
-            DISPATCH_TIME_NOW,
-            (int64_t)(2.1 * NSEC_PER_SEC)
-        ),
-
-        dispatch_get_main_queue(),
-
-        ^{
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] LAYER SET: %{public}@ | GET: %{public}@",
-                [self signatureForClass:layer
-                                  name:@"setMeshTransform:"
-                           classMethod:NO],
-
-                [self signatureForClass:layer
-                                  name:@"meshTransform"
-                           classMethod:NO]
-            );
-        }
-    );
-}
 #pragma mark - Availability
 
 + (BOOL)isSupported {
 
-    Class cls =
-        NSClassFromString(@"CAMutableMeshTransform");
-
-    if (!cls) {
-
-        return NO;
-    }
-
-    SEL factory =
-        NSSelectorFromString(
-            @"identityMeshTransformWithNumberOfRows:numberOfColumns:"
+    Class meshClass =
+        NSClassFromString(
+            @"CAMutableMeshTransform"
         );
 
-    SEL setter =
-        NSSelectorFromString(@"setMeshTransform:");
-
-    if (![cls respondsToSelector:factory] ||
-        ![CALayer instancesRespondToSelector:setter]) {
+    if (!meshClass) {
 
         return NO;
     }
 
-    NSMethodSignature *factorySignature =
-        [cls methodSignatureForSelector:factory];
+    BOOL vertexSupported =
+        GNCheckStructureMethod(
+            meshClass,
+            @selector(addVertex:),
+            "{CAMeshVertex={CGPoint=dd}{CAPoint3D=ddd}}",
+            sizeof(GNNativeVertex)
+        );
 
-    NSMethodSignature *setterSignature =
-        [CALayer instanceMethodSignatureForSelector:setter];
+    BOOL faceSupported =
+        GNCheckStructureMethod(
+            meshClass,
+            @selector(addFace:),
+            "{CAMeshFace=[4I][4f]}",
+            sizeof(GNNativeFace)
+        );
 
-    if (!factorySignature ||
-        factorySignature.numberOfArguments != 4 ||
-        factorySignature.methodReturnType[0] != '@' ||
-        !GNIsIntegerType(
-            [factorySignature getArgumentTypeAtIndex:2]
-        ) ||
-        !GNIsIntegerType(
-            [factorySignature getArgumentTypeAtIndex:3]
-        )) {
+    NSMethodSignature *countSignature =
+        [meshClass
+            instanceMethodSignatureForSelector:
+                @selector(vertexCount)];
 
-        return NO;
-    }
+    BOOL countSupported =
+        countSignature &&
+        countSignature.numberOfArguments == 2 &&
+        strcmp(
+            countSignature.methodReturnType,
+            @encode(NSUInteger)
+        ) == 0;
 
-    if (!setterSignature ||
-        setterSignature.numberOfArguments != 3 ||
-        setterSignature.methodReturnType[0] != 'v' ||
-        [setterSignature getArgumentTypeAtIndex:2][0] != '@') {
+    NSMethodSignature *setter =
+        [CALayer
+            instanceMethodSignatureForSelector:
+                @selector(setMeshTransform:)];
 
-        return NO;
-    }
+    BOOL setterSupported =
+        setter &&
+        setter.numberOfArguments == 3 &&
+        setter.methodReturnType[0] == 'v' &&
+        [setter getArgumentTypeAtIndex:2][0] == '@';
 
-    return YES;
+    NSMethodSignature *getter =
+        [CALayer
+            instanceMethodSignatureForSelector:
+                @selector(meshTransform)];
+
+    BOOL getterSupported =
+        getter &&
+        getter.numberOfArguments == 2 &&
+        getter.methodReturnType[0] == '@';
+
+    return vertexSupported &&
+           faceSupported &&
+           countSupported &&
+           setterSupported &&
+           getterSupported;
 }
 
-#pragma mark - Create identity mesh
++ (BOOL)isRunning {
 
-- (id)createIdentityMesh {
+    return GNActiveDemo != nil;
+}
 
-    Class cls =
-        NSClassFromString(@"CAMutableMeshTransform");
+#pragma mark - Geometry
 
-    SEL selector =
-        NSSelectorFromString(
-            @"identityMeshTransformWithNumberOfRows:numberOfColumns:"
+- (GNNativeVertex)vertexForU:(CGFloat)u
+                          v:(CGFloat)v
+                   strength:(CGFloat)strength {
+
+    GNNativeVertex vertex = {0};
+
+    // Исходное положение на поверхности.
+
+    vertex.from = CGPointMake(u, v);
+
+    CGFloat s = GNNativeClamp(strength);
+
+    // Влияние на вершины усиливается
+    // ближе к нижнему краю.
+
+    CGFloat influence =
+        v * v * (3.0 - 2.0 * v);
+
+    // Нелинейное сужение поверхности.
+
+    CGFloat squeeze =
+        1.0 - GN_SQUEEZE * s * influence;
+
+    // Смещение центра вправо.
+
+    CGFloat centerX =
+        0.5 + GN_BEND * s * influence;
+
+    CGFloat x =
+        centerX + (u - 0.5) * squeeze;
+
+    // Вертикальное вытягивание.
+
+    CGFloat y =
+        v +
+        GN_STRETCH *
+        s *
+        v *
+        (1.0 - v);
+
+    vertex.to.x = x;
+
+    vertex.to.y = y;
+
+    vertex.to.z = 0.0;
+
+    return vertex;
+}
+
+#pragma mark - Native mesh creation
+
+- (id)createMeshWithStrength:(CGFloat)strength {
+
+    Class meshClass =
+        NSClassFromString(
+            @"CAMutableMeshTransform"
         );
 
-    NSMethodSignature *signature =
-        [cls methodSignatureForSelector:selector];
-
-    if (!signature) {
+    if (!meshClass) {
 
         return nil;
     }
 
-    NSInvocation *invocation =
-        [NSInvocation
-            invocationWithMethodSignature:signature];
+    id<GNMutableMeshAPI> mesh =
+        [[meshClass alloc] init];
 
-    invocation.target = cls;
-    invocation.selector = selector;
+    if (!mesh) {
 
-    NSUInteger rows = GN_NATIVE_ROWS;
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] NATIVE mesh init returned nil"
+        );
 
-    NSUInteger columns = GN_NATIVE_COLUMNS;
+        return nil;
+    }
 
-    [invocation setArgument:&rows atIndex:2];
+    // Убеждаемся, что init вернул
+    // объект с ожидаемыми методами.
 
-    [invocation setArgument:&columns atIndex:3];
+    if (![mesh respondsToSelector:@selector(addVertex:)] ||
+        ![mesh respondsToSelector:@selector(addFace:)] ||
+        ![mesh respondsToSelector:@selector(vertexCount)]) {
 
-    [invocation invoke];
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] NATIVE invalid mesh object"
+        );
 
-    __unsafe_unretained id result = nil;
+        return nil;
+    }
 
-    [invocation getReturnValue:&result];
+    // Для этой реализации необходима пустая сетка.
 
-    return result;
+    if ([mesh vertexCount] != 0) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] NATIVE mesh is not empty"
+        );
+
+        return nil;
+    }
+
+    const NSUInteger columns =
+        GN_NATIVE_COLUMNS;
+
+    const NSUInteger rows =
+        GN_NATIVE_ROWS;
+
+    const NSUInteger stride =
+        columns + 1;
+
+    // Создание вершин.
+
+    for (NSUInteger row = 0;
+         row <= rows;
+         row++) {
+
+        CGFloat v = (CGFloat)row / rows;
+
+        for (NSUInteger column = 0;
+             column <= columns;
+             column++) {
+
+            CGFloat u = (CGFloat)column / columns;
+
+            GNNativeVertex vertex =
+                [self vertexForU:u
+                              v:v
+                       strength:strength];
+
+            [mesh addVertex:vertex];
+        }
+    }
+
+    NSUInteger expectedVertices =
+        (columns + 1) * (rows + 1);
+
+    NSUInteger actualVertices =
+        [mesh vertexCount];
+
+    if (actualVertices != expectedVertices) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] NATIVE wrong vertex count: %lu/%lu",
+            (unsigned long)actualVertices,
+            (unsigned long)expectedVertices
+        );
+
+        return nil;
+    }
+
+    // Создание четырёхугольных граней.
+
+    for (NSUInteger row = 0;
+         row < rows;
+         row++) {
+
+        for (NSUInteger column = 0;
+             column < columns;
+             column++) {
+
+            uint32_t topLeft =
+                (uint32_t)(row * stride + column);
+
+            uint32_t topRight =
+                topLeft + 1;
+
+            uint32_t bottomLeft =
+                topLeft + (uint32_t)stride;
+
+            uint32_t bottomRight =
+                bottomLeft + 1;
+
+            GNNativeFace face = {0};
+
+            face.indices[0] = topLeft;
+            face.indices[1] = topRight;
+            face.indices[2] = bottomRight;
+            face.indices[3] = bottomLeft;
+
+            face.weights[0] = 0.0f;
+            face.weights[1] = 0.0f;
+            face.weights[2] = 0.0f;
+            face.weights[3] = 0.0f;
+
+            [mesh addFace:face];
+        }
+    }
+
+    return mesh;
 }
 
-#pragma mark - Validate mesh interface
+#pragma mark - Apply mesh
 
-- (BOOL)validateMesh:(id)mesh {
+- (BOOL)applyStrength:(CGFloat)strength {
+
+    if (!self.demoLayer) {
+
+        return NO;
+    }
+
+    id mesh =
+        [self createMeshWithStrength:strength];
 
     if (!mesh) {
 
         return NO;
     }
 
-    SEL countSelector =
-        NSSelectorFromString(@"vertexCount");
-
-    SEL readSelector =
-        NSSelectorFromString(@"vertexAtIndex:");
-
-    SEL writeSelector =
-        NSSelectorFromString(
-            @"replaceVertexAtIndex:withVertex:"
-        );
-
-    NSMethodSignature *countSignature =
-        [mesh methodSignatureForSelector:countSelector];
-
-    NSMethodSignature *readSignature =
-        [mesh methodSignatureForSelector:readSelector];
-
-    NSMethodSignature *writeSignature =
-        [mesh methodSignatureForSelector:writeSelector];
-
-    if (!countSignature ||
-        !readSignature ||
-        !writeSignature) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] NATIVE incomplete mesh interface"
-        );
-
-        return NO;
-    }
-
-    if (countSignature.numberOfArguments != 2 ||
-        !GNIsIntegerType(countSignature.methodReturnType)) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] NATIVE unexpected count signature"
-        );
-
-        return NO;
-    }
-
-    if (readSignature.numberOfArguments != 3 ||
-        !GNIsIntegerType(
-            [readSignature getArgumentTypeAtIndex:2]
-        ) ||
-        !GNIsVertexType(readSignature.methodReturnType)) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] NATIVE unexpected vertex read signature"
-        );
-
-        return NO;
-    }
-
-    if (writeSignature.numberOfArguments != 4 ||
-        writeSignature.methodReturnType[0] != 'v' ||
-        !GNIsIntegerType(
-            [writeSignature getArgumentTypeAtIndex:2]
-        ) ||
-        !GNIsVertexType(
-            [writeSignature getArgumentTypeAtIndex:3]
-        )) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] NATIVE unexpected vertex write signature"
-        );
-
-        return NO;
-    }
-
-    return YES;
-}
-
-#pragma mark - Read original geometry
-
-- (BOOL)prepareVertices {
-
-    SEL countSelector =
-        NSSelectorFromString(@"vertexCount");
-
-    NSMethodSignature *countSignature =
-        [self.baseMesh
-            methodSignatureForSelector:countSelector];
-
-    NSInvocation *countInvocation =
-        [NSInvocation
-            invocationWithMethodSignature:countSignature];
-
-    countInvocation.target = self.baseMesh;
-
-    countInvocation.selector = countSelector;
-
-    [countInvocation invoke];
-
-    NSUInteger count = 0;
-
-    [countInvocation getReturnValue:&count];
-
-    if (count < 4 || count > 4096) {
-
-        return NO;
-    }
-
-    self.vertexCount = count;
-
-    self.originalVertices =
-        calloc(count, sizeof(GNMeshVertex));
-
-    if (!self.originalVertices) {
-
-        return NO;
-    }
-
-    SEL readSelector =
-        NSSelectorFromString(@"vertexAtIndex:");
-
-    NSMethodSignature *signature =
-        [self.baseMesh
-            methodSignatureForSelector:readSelector];
-
-    NSInvocation *invocation =
-        [NSInvocation
-            invocationWithMethodSignature:signature];
-
-    invocation.target = self.baseMesh;
-
-    invocation.selector = readSelector;
-
-    for (NSUInteger i = 0; i < count; i++) {
-
-        GNMeshVertex vertex = {0};
-
-        [invocation setArgument:&i atIndex:2];
-
-        [invocation invoke];
-
-        [invocation getReturnValue:&vertex];
-
-        if (!isfinite(vertex.to.x) ||
-            !isfinite(vertex.to.y) ||
-            !isfinite(vertex.to.z) ||
-            vertex.to.x < -0.01 ||
-            vertex.to.x > 1.01 ||
-            vertex.to.y < -0.01 ||
-            vertex.to.y > 1.01) {
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] NATIVE unexpected vertex coordinates"
-            );
-
-            return NO;
-        }
-
-        self.originalVertices[i] = vertex;
-    }
-
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] NATIVE vertices prepared: %lu",
-        (unsigned long)count
-    );
-
-    return YES;
-}
-
-#pragma mark - Assign mesh
-
-- (void)applyMesh:(id)mesh {
-
-    if (!self.demoLayer) {
-
-        return;
-    }
-
-    SEL selector =
-        NSSelectorFromString(@"setMeshTransform:");
-
-    NSMethodSignature *signature =
-        [self.demoLayer
-            methodSignatureForSelector:selector];
-
-    if (!signature) {
-
-        return;
-    }
-
-    NSInvocation *invocation =
-        [NSInvocation
-            invocationWithMethodSignature:signature];
-
-    invocation.target = self.demoLayer;
-
-    invocation.selector = selector;
-
-    __unsafe_unretained id argument = mesh;
-
-    [invocation setArgument:&argument atIndex:2];
-
     [CATransaction begin];
 
-    [CATransaction setDisableActions:YES];
+    @try {
 
-    [invocation invoke];
+        [CATransaction setDisableActions:YES];
 
-    [CATransaction commit];
+        [self.demoLayer setMeshTransform:mesh];
+
+    } @finally {
+
+        [CATransaction commit];
+    }
+
+    self.renderedCount++;
+
+    self.lastStrength = strength;
+
+    return YES;
 }
 
-#pragma mark - Deformation
-
-- (void)updateStrength:(CGFloat)strength {
-
-    if (!self.baseMesh ||
-        !self.originalVertices ||
-        !self.demoLayer) {
-
-        return;
-    }
-
-    id mesh = [self.baseMesh mutableCopy];
-
-    if (!mesh || mesh == self.baseMesh ||
-        ![self validateMesh:mesh]) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] NATIVE mutable copy unsupported"
-        );
-
-        [self finish];
-
-        return;
-    }
-
-    SEL selector =
-        NSSelectorFromString(
-            @"replaceVertexAtIndex:withVertex:"
-        );
-
-    NSMethodSignature *signature =
-        [mesh methodSignatureForSelector:selector];
-
-    NSInvocation *invocation =
-        [NSInvocation
-            invocationWithMethodSignature:signature];
-
-    invocation.target = mesh;
-
-    invocation.selector = selector;
-
-    for (NSUInteger i = 0;
-         i < self.vertexCount;
-         i++) {
-
-        GNMeshVertex vertex =
-            self.originalVertices[i];
-
-        CGFloat x = vertex.to.x;
-
-        CGFloat y = vertex.to.y;
-
-        // Усиливаем сужение к нижнему краю.
-
-        CGFloat influence = y * y;
-
-        CGFloat squeeze =
-            1.0 - 0.80 * strength * influence;
-
-        // Сужение вокруг центра поверхности.
-
-        CGFloat newX =
-            0.5 + (x - 0.5) * squeeze;
-
-        // Небольшой изгиб вправо.
-
-        newX +=
-            0.12 *
-            strength *
-            influence;
-
-        // Вертикальное вытягивание.
-
-        CGFloat newY =
-            y +
-            0.38 *
-            strength *
-            y *
-            (1.0 - y);
-
-        vertex.to.x = newX;
-
-        vertex.to.y = newY;
-
-        [invocation setArgument:&i atIndex:2];
-
-        [invocation setArgument:&vertex atIndex:3];
-
-        [invocation invoke];
-    }
-
-    [self applyMesh:mesh];
-}
-
-#pragma mark - Demo
+#pragma mark - Demo entry point
 
 + (void)runDemoInView:(UIView *)view {
 
-    if (!view.window ||
+    if (!view ||
+        !view.window ||
         CGRectIsEmpty(view.bounds)) {
 
         return;
     }
 
-    [self printDiagnostics];
+    if (GNActiveDemo) {
+
+        return;
+    }
 
     if (![self isSupported]) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] NATIVE identity API unsupported"
+            "[Genie15] NATIVE API validation FAILED"
         );
 
         return;
     }
 
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] NATIVE API validation PASSED"
+    );
+
     GNNativeMesh *animator =
         [[GNNativeMesh alloc] init];
+
+    GNActiveDemo = animator;
 
     @try {
 
@@ -803,7 +549,9 @@ static BOOL GNIsVertexType(const char *type) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] NATIVE exception: %{public}@",
+            "[Genie15] NATIVE setup exception: "
+            "%{public}@ | %{public}@",
+            exception.name,
             exception.reason
         );
 
@@ -811,47 +559,60 @@ static BOOL GNIsVertexType(const char *type) {
     }
 }
 
++ (void)stopDemo {
+
+    [GNActiveDemo finish];
+}
+
+#pragma mark - Demo setup
+
 - (void)startInView:(UIView *)view {
 
-    self.baseMesh = [self createIdentityMesh];
+    self.hostView = view;
 
-    if (![self validateMesh:self.baseMesh]) {
+    self.frameCount = 0;
 
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] NATIVE mesh validation failed"
-        );
+    self.renderedCount = 0;
 
-        return;
-    }
+    self.lastStrength = -1.0;
 
-    if (![self prepareVertices]) {
+    CGFloat width =
+        CGRectGetWidth(view.bounds);
 
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] NATIVE vertex preparation failed"
-        );
+    CGFloat height =
+        CGRectGetHeight(view.bounds);
+
+    if (width < 100.0 ||
+        height < 200.0) {
 
         [self finish];
 
         return;
     }
 
-    CGFloat width = CGRectGetWidth(view.bounds);
-
-    CGFloat height = CGRectGetHeight(view.bounds);
-
     CGRect rect = CGRectMake(
-        28.0,
-        70.0,
-        width - 56.0,
-        height - 140.0
+        24.0,
+        60.0,
+        width - 48.0,
+        height - 120.0
     );
 
     UIImage *image =
         [GNGenieAnimator
             demoImageWithSize:rect.size
                         style:GNAnimationStyleMacOS];
+
+    if (!image.CGImage) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] NATIVE image creation failed"
+        );
+
+        [self finish];
+
+        return;
+    }
 
     CALayer *layer = [CALayer layer];
 
@@ -864,17 +625,49 @@ static BOOL GNIsVertexType(const char *type) {
 
     layer.contentsGravity = kCAGravityResize;
 
+    layer.backgroundColor =
+        UIColor.clearColor.CGColor;
+
     layer.masksToBounds = NO;
 
     self.demoLayer = layer;
 
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] NATIVE creating identity mesh"
+    );
+
+    if (![self applyStrength:0.0]) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] NATIVE identity mesh FAILED"
+        );
+
+        [self finish];
+
+        return;
+    }
+
+    id assignedMesh =
+        [layer meshTransform];
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] NATIVE mesh assigned: %{public}@",
+        assignedMesh ? @"YES" : @"NO"
+    );
+
+    if (!assignedMesh) {
+
+        [self finish];
+
+        return;
+    }
+
     [view.layer addSublayer:layer];
 
-    [self applyMesh:self.baseMesh];
-
     self.running = YES;
-
-    self.frameCount = 0;
 
     self.startTime = CACurrentMediaTime();
 
@@ -889,15 +682,29 @@ static BOOL GNIsVertexType(const char *type) {
 
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] NATIVE CALayer demo started"
+        "[Genie15] NATIVE START | "
+        "grid=%dx%d | vertices=%d | faces=%d",
+        GN_NATIVE_COLUMNS,
+        GN_NATIVE_ROWS,
+        (GN_NATIVE_COLUMNS + 1) *
+        (GN_NATIVE_ROWS + 1),
+        GN_NATIVE_COLUMNS * GN_NATIVE_ROWS
     );
 }
 
-#pragma mark - Display link
+#pragma mark - Display Link
 
 - (void)tick:(CADisplayLink *)link {
 
     if (!self.running) {
+
+        return;
+    }
+
+    if (!self.hostView.window ||
+        !self.demoLayer.superlayer) {
+
+        [self finish];
 
         return;
     }
@@ -909,19 +716,75 @@ static BOOL GNIsVertexType(const char *type) {
             CFTimeInterval elapsed =
                 CACurrentMediaTime() - self.startTime;
 
-            CGFloat progress =
-                fmin(1.0, elapsed / GN_NATIVE_DURATION);
+            CGFloat strength = 0.0;
 
-            CGFloat strength =
-                sin(M_PI * progress);
+            CGFloat deformStart =
+                GN_INITIAL_HOLD;
 
-            strength = strength * strength;
+            CGFloat deformEnd =
+                deformStart + GN_DEFORM_DURATION;
 
-            [self updateStrength:strength];
+            CGFloat returnStart =
+                deformEnd + GN_DEFORM_HOLD;
+
+            CGFloat returnEnd =
+                returnStart + GN_RETURN_DURATION;
+
+            CGFloat finishTime =
+                returnEnd + GN_FINAL_HOLD;
+
+            if (elapsed < deformStart) {
+
+                strength = 0.0;
+
+            } else if (elapsed < deformEnd) {
+
+                CGFloat t =
+                    (elapsed - deformStart)
+                    / GN_DEFORM_DURATION;
+
+                strength = GNNativeSmooth(t);
+
+            } else if (elapsed < returnStart) {
+
+                strength = 1.0;
+
+            } else if (elapsed < returnEnd) {
+
+                CGFloat t =
+                    (elapsed - returnStart)
+                    / GN_RETURN_DURATION;
+
+                strength =
+                    1.0 - GNNativeSmooth(t);
+
+            } else {
+
+                strength = 0.0;
+            }
 
             self.frameCount++;
 
-            if (progress >= 1.0) {
+            // Не пересоздаём сетку,
+            // когда поверхность не меняется.
+
+            if (fabs(strength - self.lastStrength)
+                > 0.0001) {
+
+                if (![self applyStrength:strength]) {
+
+                    os_log(
+                        OS_LOG_DEFAULT,
+                        "[Genie15] NATIVE update failed"
+                    );
+
+                    [self finish];
+
+                    return;
+                }
+            }
+
+            if (elapsed >= finishTime) {
 
                 [self finish];
             }
@@ -930,7 +793,9 @@ static BOOL GNIsVertexType(const char *type) {
 
             os_log(
                 OS_LOG_DEFAULT,
-                "[Genie15] NATIVE animation error: %{public}@",
+                "[Genie15] NATIVE tick exception: "
+                "%{public}@ | %{public}@",
+                exception.name,
                 exception.reason
             );
 
@@ -955,39 +820,31 @@ static BOOL GNIsVertexType(const char *type) {
 
     self.demoLayer = nil;
 
-    self.baseMesh = nil;
-
-    if (self.originalVertices) {
-
-        free(self.originalVertices);
-
-        self.originalVertices = NULL;
-    }
+    self.hostView = nil;
 
     if (wasRunning) {
 
         CFTimeInterval elapsed =
             CACurrentMediaTime() - self.startTime;
 
-        CGFloat fps =
+        CGFloat callbacksPerSecond =
             self.frameCount / MAX(elapsed, 0.001);
 
         os_log(
             OS_LOG_DEFAULT,
             "[Genie15] NATIVE FINISHED | "
-            "frames=%lu | duration=%.3f | callbacks/s=%.1f",
-            (unsigned long)self.frameCount,
+            "duration=%.3fs | callbacks=%lu | "
+            "meshUpdates=%lu | callbacks/s=%.1f",
             elapsed,
-            fps
+            (unsigned long)self.frameCount,
+            (unsigned long)self.renderedCount,
+            callbacksPerSecond
         );
     }
-}
 
-- (void)dealloc {
+    if (GNActiveDemo == self) {
 
-    if (_originalVertices) {
-
-        free(_originalVertices);
+        GNActiveDemo = nil;
     }
 }
 

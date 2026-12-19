@@ -378,46 +378,54 @@
         return;
     }
 
-    if (self.busy || !self.hostView.window) {
+    if (self.busy ||
+        !self.hostView.window) {
 
         return;
     }
-    // Genie15 v0.0.8
-// Временный тест нативной деформации CALayer.
 
-if (self.previewMode == 0) {
+    if (self.previewMode == 0) {
 
-    self.previewMode = 1;
+        if ([GNNativeMesh isRunning]) {
 
-    self.busy = YES;
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] Native demo already running"
+            );
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] Starting NATIVE renderer test"
-    );
-
-    [GNNativeMesh runDemoInView:self.hostView];
-
-    __weak GNIconPreview *weakSelf = self;
-
-    dispatch_after(
-
-        dispatch_time(
-            DISPATCH_TIME_NOW,
-            (int64_t)(3.2 * NSEC_PER_SEC)
-        ),
-
-        dispatch_get_main_queue(),
-
-        ^{
-
-            weakSelf.busy = NO;
-
+            return;
         }
-    );
 
-    return;
-}
+        self.previewMode = 1;
+        self.busy = YES;
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] Starting NATIVE renderer test"
+        );
+
+        [GNNativeMesh runDemoInView:self.hostView];
+
+        __weak GNIconPreview *weakSelf = self;
+
+        dispatch_after(
+
+            dispatch_time(
+                DISPATCH_TIME_NOW,
+                (int64_t)(3.2 * NSEC_PER_SEC)
+            ),
+
+            dispatch_get_main_queue(),
+
+            ^{
+
+                weakSelf.busy = NO;
+
+            }
+        );
+
+        return;
+    }
 
     os_log(
         OS_LOG_DEFAULT,
@@ -451,26 +459,26 @@ if (self.previewMode == 0) {
 
     NSInteger mode = self.previewMode;
 
-self.previewMode = (self.previewMode + 1) % 4;
+    self.previewMode = (self.previewMode + 1) % 4;
 
-self.useMesh = mode < 2;
+    self.useMesh = mode < 2;
 
-GNAnimationStyle style =
-    (mode == 0 || mode == 2)
-    ? GNAnimationStyleMacOS
-    : GNAnimationStyleIOS;
+    GNAnimationStyle style =
+        (mode == 0 || mode == 2)
+        ? GNAnimationStyleMacOS
+        : GNAnimationStyleIOS;
 
-os_log(
-    OS_LOG_DEFAULT,
-    "[Genie15] Renderer: %{public}@ | Style: %{public}@",
-    self.useMesh ? @"MESH" : @"CLASSIC",
-    style == GNAnimationStyleMacOS
-        ? @"macOS"
-        : @"iOS"
-);
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] Renderer: %{public}@ | Style: %{public}@",
+        self.useMesh ? @"MESH" : @"CLASSIC",
+        style == GNAnimationStyleMacOS
+            ? @"macOS"
+            : @"iOS"
+    );
 
-[self startPreviewWithTarget:target
-                       style:style];
+    [self startPreviewWithTarget:target
+                           style:style];
 }
 
 #pragma mark - Preview animation

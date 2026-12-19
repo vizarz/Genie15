@@ -5,8 +5,10 @@
 
 + (BOOL)isSupported;
 
-+ (void)printDiagnostics;
++ (BOOL)isRunning;
 
 + (void)runDemoInView:(UIView *)view;
+
++ (void)stopDemo;
 
 @end

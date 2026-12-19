@@ -4,12 +4,10 @@
 
 #import <os/log.h>
 
-#import "GNGenieAnimator.h"
-#import "GNMeshAnimator.h"
 #import "GNIconPreview.h"
 #import "GNNativeMesh.h"
 
-#define GN_VERSION "0.0.8-1"
+#define GN_VERSION "0.0.9"
 
 @interface SBHomeScreenViewController : UIViewController
 @end
@@ -29,6 +27,13 @@
 
     [[GNIconPreview sharedInstance]
         installInView:self.view];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+
+    %orig;
+
+    [GNNativeMesh stopDemo];
 }
 
 %end
@@ -61,28 +66,15 @@
             );
         }
 
-        dispatch_after(
-
-            dispatch_time(
-                DISPATCH_TIME_NOW,
-                (int64_t)(7.0 * NSEC_PER_SEC)
-            ),
-
-            dispatch_get_main_queue(),
-
-            ^{
-
-                @autoreleasepool {
-
-                    [GNNativeMesh printDiagnostics];
-
-                }
-            }
-        );
+        BOOL supported =
+            [GNNativeMesh isSupported];
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] Native Mesh API check scheduled"
+            "[Genie15] Native Mesh API: %{public}@",
+            supported
+            ? @"SUPPORTED"
+            : @"UNSUPPORTED"
         );
     }
 }
