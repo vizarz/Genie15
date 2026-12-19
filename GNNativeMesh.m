@@ -14,7 +14,17 @@
 #pragma mark - Configuration
 
 // Плотность нативной сетки.
+#pragma mark - Enhanced closing configuration
 
+#define GN_ENHANCED_CLOSING 1
+
+#define GN_CLOSE_SQUEEZE_MAC 0.76
+#define GN_CLOSE_STRETCH_MAC 0.62
+
+#define GN_CLOSE_SQUEEZE_IOS 0.42
+#define GN_CLOSE_STRETCH_IOS 0.30
+
+#define GN_CLOSE_INTENSITY_POWER 0.72
 #define GN_NATIVE_COLUMNS 8
 #define GN_NATIVE_ROWS 32
 
@@ -1119,6 +1129,20 @@ static GNNativeMesh *GNActiveDemo = nil;
                 screenBounds:(CGRect)screenBounds
                        style:(GNAnimationStyle)style {
 
+    return [self
+        systemMeshWithProgress:progress
+        targetRect:targetRect
+        screenBounds:screenBounds
+        style:style
+        closing:NO];
+}
+
++ (id)systemMeshWithProgress:(CGFloat)progress
+                  targetRect:(CGRect)targetRect
+                screenBounds:(CGRect)screenBounds
+                       style:(GNAnimationStyle)style
+                     closing:(BOOL)closing {
+
     CGFloat p = GNNativeClamp(progress);
 
     if (CGRectIsEmpty(screenBounds) ||
@@ -1164,12 +1188,35 @@ static GNNativeMesh *GNActiveDemo = nil;
     CGFloat stretchStrength =
         macStyle ? 0.38 : 0.20;
 
+    if (enhancedClosing) {
+
+        squeezeStrength =
+            macStyle
+                ? GN_CLOSE_SQUEEZE_MAC
+                : GN_CLOSE_SQUEEZE_IOS;
+
+        stretchStrength =
+            macStyle
+                ? GN_CLOSE_STRETCH_MAC
+                : GN_CLOSE_STRETCH_IOS;
+    }
+
     CGFloat intensity =
         sin(M_PI * p);
 
     intensity =
         GNNativeClamp(intensity);
 
+    if (enhancedClosing) {
+
+        intensity = pow(
+            GNNativeClamp(intensity),
+            GN_CLOSE_INTENSITY_POWER
+        );
+
+        intensity =
+            GNNativeClamp(intensity);
+    }
     BOOL targetBelow =
         CGRectGetMidY(targetRect) >=
         CGRectGetMidY(screenBounds);
@@ -1201,7 +1248,19 @@ static GNNativeMesh *GNActiveDemo = nil;
             targetBelow ? v : 1.0 - v;
 
         CGFloat influence =
-            GNNativeSmooth(orientedV);
+        GNNativeSmooth(orientedV);
+
+        if (enhancedClosing) {
+
+            CGFloat neckProgress =
+                (orientedV - 0.08) / 0.78;
+
+            neckProgress =
+                GNNativeClamp(neckProgress);
+
+            influence =
+                GNNativeSmooth(neckProgress);
+        }
 
         CGFloat localIntensity =
             intensity * influence;

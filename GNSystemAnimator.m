@@ -2,6 +2,7 @@
 #import "GNNativeMesh.h"
 #import "GNClosingProbe.h"
 
+
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
 #import <math.h>
@@ -10,7 +11,8 @@
 
 // Сколько времени после выбора иконки
 // даётся на открытие приложения.
-
+#define GN_OPEN_REVERSAL_THRESHOLD 0.012
+#define GN_OPEN_PROGRESS_TIMEOUT 0.120
 #define GN_ARM_TIMEOUT 1.5
 
 // Жёсткое ограничение продолжительности
@@ -80,7 +82,14 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
 
 @property (nonatomic, assign)
     NSUInteger meshUpdates;
+@property (nonatomic, assign)
+    CGFloat peakOpeningProgress;
 
+@property (nonatomic, assign)
+    CGFloat lastMeaningfulProgress;
+
+@property (nonatomic, assign)
+    CFTimeInterval lastOpeningAdvanceTime;
 @end
 
 @implementation GNSystemAnimator
@@ -191,6 +200,13 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
     self.meshUpdates = 0;
 
     self.lastProgress = -1.0;
+
+    self.peakOpeningProgress = -1.0;
+
+    self.lastMeaningfulProgress = -1.0;
+
+    self.lastOpeningAdvanceTime =
+        CACurrentMediaTime();
 
     [self.previousRects removeAllObjects];
 
@@ -557,10 +573,66 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
 
     // Отмена или изменение направления.
 
-    if (self.lastProgress >= 0.0 &&
-        progress < self.lastProgress - 0.035) {
+        CFTimeInterval advanceNow =
+        CACurrentMediaTime();
 
-        [self finishWithReason:@"REVERSED"];
+    if (self.peakOpeningProgress < 0.0) {
+
+        self.peakOpeningProgress = progress;
+
+        self.lastMeaningfulProgress = progress;
+
+        self.lastOpeningAdvanceTime = advanceNow;
+    }
+
+    if (progress > self.peakOpeningProgress) {
+
+        self.peakOpeningProgress = progress;
+    }
+
+    CGFloat reversalAmount =
+        self.peakOpeningProgress - progress;
+
+    if (reversalAmount >
+        GN_OPEN_REVERSAL_THRESHOLD) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] OPEN INTERRUPTED | peak=%.1f%% | current=%.1f%% | reversal=%.1f%%",
+            (double)(self.peakOpeningProgress * 100.0),
+            (double)(progress * 100.0),
+            (double)(reversalAmount * 100.0)
+        );
+
+        [self finishWithReason:@"INTERRUPTED"];
+
+        return;
+    }
+
+    if (progress >
+        self.lastMeaningfulProgress + 0.002) {
+
+        self.lastMeaningfulProgress = progress;
+
+        self.lastOpeningAdvanceTime = advanceNow;
+    }
+
+    CFTimeInterval noAdvanceDuration =
+        advanceNow - self.lastOpeningAdvanceTime;
+
+    if (progress < 0.97 &&
+        noAdvanceDuration >
+        GN_OPEN_PROGRESS_TIMEOUT) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] OPEN INTERRUPTED | progress=%.1f%% | noAdvance=%.3fs",
+            (double)(progress * 100.0),
+            noAdvanceDuration
+        );
+
+        [self finishWithReason:
+            @"INTERRUPTED NO ADVANCE"];
 
         return;
     }

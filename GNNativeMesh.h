@@ -28,5 +28,9 @@
 
 + (void)setMesh:(id)mesh
        forLayer:(CALayer *)layer;
-
++ (id)systemMeshWithProgress:(CGFloat)progress
+                  targetRect:(CGRect)targetRect
+                screenBounds:(CGRect)screenBounds
+                       style:(GNAnimationStyle)style
+                     closing:(BOOL)closing;
 @end

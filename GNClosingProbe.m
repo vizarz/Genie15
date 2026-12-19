@@ -821,7 +821,8 @@
             systemMeshWithProgress:meshProgress
             targetRect:self.targetRect
             screenBounds:screenBounds
-            style:style];
+            style:style
+            closing:YES];
 
     if (!mesh) {
 
