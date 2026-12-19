@@ -3,12 +3,13 @@
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <math.h>
+#import "GNClosingProbe.h"
 
 #import "GNIconPreview.h"
 #import "GNNativeMesh.h"
 #import "GNSystemAnimator.h"
 
-#define GN_VERSION "0.1.1"
+#define GN_VERSION "0.2.0-dev1"
 
 #define GN_MAX_TAP_DURATION 0.45
 #define GN_MAX_TAP_MOVEMENT 14.0
@@ -285,6 +286,14 @@ static void GNProcessTouchEvent(
 
 %hook SBHomeScreenViewController
 
+- (void)viewWillAppear:(BOOL)animated {
+
+    %orig;
+
+    [[GNClosingProbe sharedInstance]
+        homeWillAppear];
+}
+
 - (void)viewDidAppear:(BOOL)animated {
 
     %orig;
@@ -298,10 +307,21 @@ static void GNProcessTouchEvent(
     [[GNIconPreview sharedInstance]
         prepareAutomaticModeInView:self.view];
 
+    [[GNClosingProbe sharedInstance]
+        homeDidAppear];
+
     os_log(
         OS_LOG_DEFAULT,
         "[Genie15] AUTO home screen visible"
     );
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+
+    %orig;
+
+    [[GNClosingProbe sharedInstance]
+        homeWillDisappear];
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
@@ -314,6 +334,9 @@ static void GNProcessTouchEvent(
 
     [GNNativeMesh stopDemo];
 
+    [[GNClosingProbe sharedInstance]
+        homeDidDisappear];
+
     os_log(
         OS_LOG_DEFAULT,
         "[Genie15] AUTO home screen hidden"
@@ -323,7 +346,6 @@ static void GNProcessTouchEvent(
 %end
 
 %end
-
 #pragma mark - Window event observation
 
 %group GNWindowEvents
@@ -374,9 +396,15 @@ static void GNProcessTouchEvent(
         [[GNSystemAnimator sharedInstance]
             registerContainer:self];
 
+        [[GNClosingProbe sharedInstance]
+            registerContainer:self];
+
     } else {
 
         [[GNSystemAnimator sharedInstance]
+            unregisterContainer:self];
+
+        [[GNClosingProbe sharedInstance]
             unregisterContainer:self];
     }
 }
@@ -384,7 +412,6 @@ static void GNProcessTouchEvent(
 %end
 
 %end
-
 #pragma mark - Initialization
 
 %ctor {

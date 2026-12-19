@@ -1,7 +1,5 @@
 ARCHS = arm64 arm64e
-
 TARGET := iphone:clang:latest:15.0
-
 THEOS_PACKAGE_SCHEME = rootless
 
 INSTALL_TARGET_PROCESSES = SpringBoard
@@ -15,14 +13,11 @@ Genie15_FILES = Tweak.xm \
                 GNIconPreview.m \
                 GNMeshAnimator.m \
                 GNNativeMesh.m \
-                GNSystemAnimator.m
+                GNSystemAnimator.m \
+                GNClosingProbe.m
 
 Genie15_CFLAGS = -fobjc-arc
 
-Genie15_FRAMEWORKS = UIKit \
-                     Foundation \
-                     QuartzCore \
-                     CoreGraphics \
-                     SpriteKit
+Genie15_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics SpriteKit
 
 include $(THEOS_MAKE_PATH)/tweak.mk

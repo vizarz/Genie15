@@ -1,5 +1,6 @@
 #import "GNSystemAnimator.h"
 #import "GNNativeMesh.h"
+#import "GNClosingProbe.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
@@ -152,7 +153,7 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
 - (void)armWithTargetRect:(CGRect)targetRect
                  fromView:(UIView *)view
                     style:(GNAnimationStyle)style {
-
+    [[GNClosingProbe sharedInstance] stop];
     if (!view.window ||
         CGRectIsEmpty(targetRect)) {
 
@@ -689,7 +690,13 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
 #pragma mark - Cleanup
 
 - (void)finishWithReason:(NSString *)reason {
+    if ([reason isEqualToString:@"OPENED"] &&
+        self.activeContainer) {
 
+        [[GNClosingProbe sharedInstance]
+            startAfterOpeningContainer:self.activeContainer
+            targetRect:self.targetScreenRect];
+    }
     BOOL wasArmed = self.armed;
 
     self.armed = NO;
