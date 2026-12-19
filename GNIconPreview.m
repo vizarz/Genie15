@@ -643,5 +643,90 @@
         "[Genie15] Icon preview completed"
     );
 }
+#pragma mark - Automatic application opening
 
+- (void)prepareAutomaticModeInView:(UIView *)view {
+
+    if (!view) {
+        return;
+    }
+
+    if (self.hostView == view) {
+        return;
+    }
+
+    self.hostView = view;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] AUTO home screen ready"
+    );
+}
+
+- (void)handleAutomaticIconTap:(UIView *)icon {
+
+    if (!icon || !icon.window) {
+        return;
+    }
+
+    UIView *host = self.hostView;
+
+    if (!host || !host.window) {
+        return;
+    }
+
+    if (icon.window != host.window) {
+        return;
+    }
+
+    if (![icon isDescendantOfView:host]) {
+        return;
+    }
+
+    if (icon.hidden || icon.alpha < 0.1) {
+        return;
+    }
+
+    if ([GNNativeMesh isRunning]) {
+        return;
+    }
+
+    CGRect targetRect = [self targetRectForIcon:icon];
+
+    if (CGRectIsEmpty(targetRect) ||
+        CGRectIsNull(targetRect) ||
+        CGRectIsInfinite(targetRect)) {
+        return;
+    }
+
+    if (!isfinite(targetRect.origin.x) ||
+        !isfinite(targetRect.origin.y) ||
+        !isfinite(targetRect.size.width) ||
+        !isfinite(targetRect.size.height)) {
+        return;
+    }
+
+    if (CGRectGetWidth(targetRect) < 24.0 ||
+        CGRectGetHeight(targetRect) < 24.0) {
+        return;
+    }
+
+    if (!CGRectIntersectsRect(host.bounds, targetRect)) {
+        return;
+    }
+
+    GNAnimationStyle style = GNAnimationStyleMacOS;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] AUTO icon detected | class=%{public}@ | rect=%{public}@",
+        NSStringFromClass([icon class]),
+        NSStringFromCGRect(targetRect)
+    );
+
+    [[GNSystemAnimator sharedInstance]
+        armWithTargetRect:targetRect
+        fromView:host
+        style:style];
+}
 @end

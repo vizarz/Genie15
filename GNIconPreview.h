@@ -8,4 +8,8 @@
 
 - (void)remove;
 
+- (void)prepareAutomaticModeInView:(UIView *)view;
+
+- (void)handleAutomaticIconTap:(UIView *)icon;
+
 @end
