@@ -1,12 +1,22 @@
 #import "GNClosingProbe.h"
+#import "GNNativeMesh.h"
+#import "GNGenieAnimator.h"
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
 #import <math.h>
 
-#define GN_CLOSE_PROBE_DURATION 20.0
-#define GN_CLOSE_PROBE_FPS 30
+#define GN_CLOSE_PROBE_DURATION 30.0
+#define GN_CLOSE_PROBE_FPS 60
+
+#define GN_CLOSE_MORPH_THRESHOLD 0.020
+#define GN_CLOSE_END_PROGRESS 0.015
+
+#define GN_CLOSE_MAX_DURATION 1.5
+#define GN_CLOSE_STALL_DURATION 0.30
+
+#define GN_CLOSE_MIN_PROGRESS_CHANGE 0.0005
 
 #pragma mark - Container state
 
@@ -58,6 +68,40 @@
 
 @property (nonatomic, assign)
     BOOL running;
+// Closing animation state
+
+@property (nonatomic, assign)
+    BOOL closingActive;
+
+@property (nonatomic, assign)
+    BOOL sawFullScreen;
+
+@property (nonatomic, weak)
+    CALayer *closingLayer;
+
+@property (nonatomic, strong)
+    id closingInstalledMesh;
+
+@property (nonatomic, assign)
+    CGFloat previousWidthProgress;
+
+@property (nonatomic, assign)
+    CGFloat previousMorph;
+
+@property (nonatomic, assign)
+    CGFloat lastAppliedMorph;
+
+@property (nonatomic, assign)
+    CFTimeInterval closingStartTime;
+
+@property (nonatomic, assign)
+    CFTimeInterval closingLastMovementTime;
+
+@property (nonatomic, assign)
+    NSUInteger closingMeshUpdates;
+
+@property (nonatomic, assign)
+    CGRect openingScreenBounds;
 
 @end
 
@@ -162,35 +206,29 @@
         (int)(container == self.openingContainer)
     );
 }
-
 - (void)unregisterContainer:(UIView *)container {
 
     if (!container) {
         return;
     }
 
-    if (self.running) {
-
-        GNClosingState *state =
-            [self stateForContainer:container];
+    if (self.running &&
+        container == self.openingContainer) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] CLOSE +%.0fms | #%lu DETACHED | class=%{public}@ | original=%d | lastP=%.1f%%",
-            [self elapsedMilliseconds],
-            (unsigned long)state.identifier,
-            NSStringFromClass(container.class),
-            (int)(container == self.openingContainer),
-            (double)(state.lastProgress * 100.0)
+            "[Genie15] CLOSE GENIE original container detached"
         );
 
-        state.hasRect = NO;
+        [self finishClosingAnimationWithReason:
+            @"CONTAINER DETACHED"];
+
+        [self stop];
     }
 
     [self.containers removeObject:container];
 
-    // Preserve the weak-key state during this probe.
-    // The same container may reconnect to a window.
+    [self.states removeObjectForKey:container];
 }
 
 #pragma mark - Presentation geometry
@@ -305,13 +343,599 @@
 
     return MAX(0.0, MIN(1.0, value));
 }
+#pragma mark - Native Genie closing
 
+- (CGFloat)clampedValue:(CGFloat)value {
+
+    return MAX(0.0, MIN(1.0, value));
+}
+
+- (CGFloat)iconMorphForRect:(CGRect)rect
+               screenBounds:(CGRect)screenBounds {
+
+    CGFloat screenWidth =
+        CGRectGetWidth(screenBounds);
+
+    CGFloat screenHeight =
+        CGRectGetHeight(screenBounds);
+
+    CGFloat currentWidth =
+        CGRectGetWidth(rect);
+
+    CGFloat currentHeight =
+        CGRectGetHeight(rect);
+
+    CGFloat targetWidth =
+        CGRectGetWidth(self.targetRect);
+
+    CGFloat targetHeight =
+        CGRectGetHeight(self.targetRect);
+
+    if (screenWidth <= 0.0 ||
+        screenHeight <= 0.0 ||
+        currentWidth <= 0.0 ||
+        currentHeight <= 0.0 ||
+        targetWidth <= 0.0 ||
+        targetHeight <= 0.0) {
+
+        return 0.0;
+    }
+
+    CGFloat screenAspect =
+        screenHeight / screenWidth;
+
+    CGFloat currentAspect =
+        currentHeight / currentWidth;
+
+    CGFloat targetAspect =
+        targetHeight / targetWidth;
+
+    CGFloat aspectRange =
+        screenAspect - targetAspect;
+
+    // Portrait only for this experimental build.
+
+    if (aspectRange <= 0.05) {
+        return 0.0;
+    }
+
+    CGFloat morph =
+        (screenAspect - currentAspect) /
+        aspectRange;
+
+    if (!isfinite(morph)) {
+        return 0.0;
+    }
+
+    return [self clampedValue:morph];
+}
+
+- (void)resetClosingState {
+
+    self.closingActive = NO;
+
+    self.sawFullScreen = NO;
+
+    self.closingLayer = nil;
+
+    self.closingInstalledMesh = nil;
+
+    self.previousWidthProgress = -1.0;
+
+    self.previousMorph = -1.0;
+
+    self.lastAppliedMorph = -1.0;
+
+    self.closingStartTime = 0.0;
+
+    self.closingLastMovementTime = 0.0;
+
+    self.closingMeshUpdates = 0;
+
+    self.openingScreenBounds = CGRectZero;
+}
+
+- (void)finishClosingAnimationWithReason:
+    (NSString *)reason {
+
+    BOOL wasActive = self.closingActive;
+
+    NSUInteger updates =
+        self.closingMeshUpdates;
+
+    CFTimeInterval duration = 0.0;
+
+    if (wasActive) {
+
+        duration =
+            CACurrentMediaTime() -
+            self.closingStartTime;
+    }
+
+    CALayer *layer = self.closingLayer;
+
+    id installedMesh = self.closingInstalledMesh;
+
+    self.closingActive = NO;
+
+    @try {
+
+        if (layer && installedMesh) {
+
+            id currentMesh =
+                [GNNativeMesh meshForLayer:layer];
+
+            // Only restore a mesh that still belongs to us.
+
+            if (currentMesh == installedMesh) {
+
+                [GNNativeMesh setMesh:nil
+                             forLayer:layer];
+            }
+        }
+
+    } @catch (NSException *exception) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] CLOSE GENIE restore exception: %{public}@",
+            exception.reason
+        );
+    }
+
+    self.closingLayer = nil;
+
+    self.closingInstalledMesh = nil;
+
+    self.lastAppliedMorph = -1.0;
+
+    self.closingStartTime = 0.0;
+
+    self.closingLastMovementTime = 0.0;
+
+    if (wasActive) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] CLOSE GENIE FINISHED | reason=%{public}@ | updates=%lu | duration=%.3fs",
+            reason,
+            (unsigned long)updates,
+            duration
+        );
+    }
+}
+
+- (void)beginClosingAnimationForView:(UIView *)view
+                          progress:(CGFloat)progress
+                             morph:(CGFloat)morph {
+
+    if (self.closingActive ||
+        !view ||
+        !view.window) {
+
+        return;
+    }
+
+    if (view != self.openingContainer) {
+        return;
+    }
+
+    if (![GNNativeMesh isSupported]) {
+        return;
+    }
+
+    CALayer *layer = view.layer;
+
+    if (!layer) {
+        return;
+    }
+
+    id existingMesh =
+        [GNNativeMesh meshForLayer:layer];
+
+    if (existingMesh) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] CLOSE GENIE SKIPPED | existing mesh"
+        );
+
+        return;
+    }
+
+    self.closingActive = YES;
+
+    self.closingLayer = layer;
+
+    self.closingInstalledMesh = nil;
+
+    self.closingStartTime =
+        CACurrentMediaTime();
+
+    self.closingLastMovementTime =
+        self.closingStartTime;
+
+    self.closingMeshUpdates = 0;
+
+    self.lastAppliedMorph = -1.0;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] CLOSE GENIE START | class=%{public}@ | P=%.1f%% | morph=%.1f%% | target=%{public}@",
+        NSStringFromClass(view.class),
+        (double)(progress * 100.0),
+        (double)(morph * 100.0),
+        NSStringFromCGRect(self.targetRect)
+    );
+}
+
+- (void)applyClosingMeshForView:(UIView *)view
+                     progress:(CGFloat)progress
+                        morph:(CGFloat)morph
+                 screenBounds:(CGRect)screenBounds {
+
+    if (!self.closingActive) {
+        return;
+    }
+
+    CALayer *layer = self.closingLayer;
+
+    if (!layer ||
+        !view ||
+        !view.window ||
+        view != self.openingContainer ||
+        view.layer != layer) {
+
+        [self finishClosingAnimationWithReason:
+            @"VIEW LOST"];
+
+        return;
+    }
+
+    CFTimeInterval now =
+        CACurrentMediaTime();
+
+    if (now - self.closingStartTime >
+        GN_CLOSE_MAX_DURATION) {
+
+        [self finishClosingAnimationWithReason:
+            @"ACTIVE TIMEOUT"];
+
+        return;
+    }
+
+    if (self.closingInstalledMesh) {
+
+        id currentMesh =
+            [GNNativeMesh meshForLayer:layer];
+
+        if (currentMesh !=
+            self.closingInstalledMesh) {
+
+            [self finishClosingAnimationWithReason:
+                @"MESH REPLACED"];
+
+            return;
+        }
+    }
+
+    if (self.lastAppliedMorph >= 0.0) {
+
+        CGFloat change =
+            fabs(morph - self.lastAppliedMorph);
+
+        if (change <
+            GN_CLOSE_MIN_PROGRESS_CHANGE) {
+
+            if (now -
+                self.closingLastMovementTime >
+                GN_CLOSE_STALL_DURATION) {
+
+                [self finishClosingAnimationWithReason:
+                    @"STALLED"];
+            }
+
+            return;
+        }
+    }
+
+    CGFloat adjustedMorph =
+        (morph - GN_CLOSE_MORPH_THRESHOLD) /
+        (1.0 - GN_CLOSE_MORPH_THRESHOLD);
+
+    adjustedMorph =
+        [self clampedValue:adjustedMorph];
+
+    // Same native engine as opening.
+    // Opening: 0 -> 1
+    // Closing: 1 -> 0
+
+    CGFloat meshProgress =
+        1.0 - adjustedMorph;
+
+    GNAnimationStyle style =
+        GNAnimationStyleMacOS;
+
+    id mesh =
+        [GNNativeMesh
+            systemMeshWithProgress:meshProgress
+            targetRect:self.targetRect
+            screenBounds:screenBounds
+            style:style];
+
+    if (!mesh) {
+
+        [self finishClosingAnimationWithReason:
+            @"MESH CREATION FAILED"];
+
+        return;
+    }
+
+    // Retain a reference even if the getter throws.
+
+    self.closingInstalledMesh = mesh;
+
+    [GNNativeMesh setMesh:mesh
+                 forLayer:layer];
+
+    id assignedMesh =
+        [GNNativeMesh meshForLayer:layer];
+
+    if (!assignedMesh) {
+
+        [self finishClosingAnimationWithReason:
+            @"MESH ASSIGNMENT FAILED"];
+
+        return;
+    }
+
+    self.closingInstalledMesh = assignedMesh;
+
+    self.lastAppliedMorph = morph;
+
+    self.closingLastMovementTime = now;
+
+    self.closingMeshUpdates++;
+
+    if (self.closingMeshUpdates == 1 ||
+        self.closingMeshUpdates % 5 == 0) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] CLOSE GENIE MESH | P=%.1f%% | morph=%.1f%% | meshP=%.1f%% | updates=%lu",
+            (double)(progress * 100.0),
+            (double)(morph * 100.0),
+            (double)(meshProgress * 100.0),
+            (unsigned long)self.closingMeshUpdates
+        );
+    }
+}
+
+- (void)processClosingForContainer:
+    (UIView *)container
+                              rect:(CGRect)rect
+                      screenBounds:(CGRect)screenBounds {
+
+    // Never deform neighboring cards.
+
+    if (!container ||
+        container != self.openingContainer) {
+
+        return;
+    }
+
+    if (!self.running) {
+        return;
+    }
+
+    // Do not reuse icon coordinates after a rotation.
+
+    if (!CGRectEqualToRect(
+            screenBounds,
+            self.openingScreenBounds
+        )) {
+
+        [self finishClosingAnimationWithReason:
+            @"SCREEN CHANGED"];
+
+        [self stop];
+
+        return;
+    }
+
+    CGFloat progress =
+        [self progressForRect:rect
+                 screenBounds:screenBounds];
+
+    CGFloat morph =
+        [self iconMorphForRect:rect
+                  screenBounds:screenBounds];
+
+    CGPoint center = CGPointMake(
+        CGRectGetMidX(rect),
+        CGRectGetMidY(rect)
+    );
+
+    BOOL visible =
+        CGRectContainsPoint(screenBounds, center);
+
+    CGFloat previousProgress =
+        self.previousWidthProgress;
+
+    CGFloat previousMorph =
+        self.previousMorph;
+
+    self.previousWidthProgress = progress;
+
+    self.previousMorph = morph;
+
+    if (!visible) {
+
+        if (self.closingActive) {
+
+            [self finishClosingAnimationWithReason:
+                @"OFFSCREEN"];
+        }
+
+        self.sawFullScreen = NO;
+
+        return;
+    }
+
+    // Confirm an actual fullscreen application.
+    // Width alone is not sufficient.
+
+    if (progress >= 0.98 &&
+        morph < GN_CLOSE_MORPH_THRESHOLD &&
+        fabs(CGRectGetMidX(rect) -
+             CGRectGetMidX(screenBounds)) < 20.0 &&
+        fabs(CGRectGetMidY(rect) -
+             CGRectGetMidY(screenBounds)) < 30.0) {
+
+        self.sawFullScreen = YES;
+    }
+
+    if (!self.sawFullScreen) {
+        return;
+    }
+
+    // Normal completion at the icon.
+
+    if (progress <= GN_CLOSE_END_PROGRESS &&
+        morph >= 0.80) {
+
+        CGFloat dx =
+            CGRectGetMidX(rect) -
+            CGRectGetMidX(self.targetRect);
+
+        CGFloat dy =
+            CGRectGetMidY(rect) -
+            CGRectGetMidY(self.targetRect);
+
+        CGFloat distance = hypot(dx, dy);
+
+        NSString *reason =
+            distance <= 30.0
+                ? @"CLOSED"
+                : @"END TARGET MISMATCH";
+
+        [self finishClosingAnimationWithReason:
+            reason];
+
+        [self stop];
+
+        return;
+    }
+
+    // The application returned to its normal aspect
+    // ratio or the closing gesture was cancelled.
+
+    if (self.closingActive &&
+        morph <= GN_CLOSE_MORPH_THRESHOLD) {
+
+        [self finishClosingAnimationWithReason:
+            @"CANCELLED"];
+
+        return;
+    }
+
+    if (self.closingActive) {
+
+        if (previousProgress >= 0.0 &&
+            previousMorph >= 0.0 &&
+            progress > previousProgress + 0.025 &&
+            morph < previousMorph - 0.025) {
+
+            [self finishClosingAnimationWithReason:
+                @"REVERSED"];
+
+            return;
+        }
+
+        [self applyClosingMeshForView:container
+                            progress:progress
+                               morph:morph
+                        screenBounds:screenBounds];
+
+        return;
+    }
+
+    // Not enough information on the first sample.
+
+    if (previousProgress < 0.0 ||
+        previousMorph < 0.0) {
+
+        return;
+    }
+
+    // Ignore normal switcher scaling.
+
+    if (morph <= GN_CLOSE_MORPH_THRESHOLD) {
+        return;
+    }
+
+    // Do not start on the last few frames.
+
+    if (progress < 0.035 ||
+        progress > 0.98) {
+
+        return;
+    }
+
+    BOOL shrinking =
+        progress < previousProgress - 0.0005;
+
+    BOOL becomingIcon =
+        morph > previousMorph + 0.0005;
+
+    if (!shrinking || !becomingIcon) {
+        return;
+    }
+
+    // Ensure that this card is still reasonably
+    // close to the stored icon at smaller sizes.
+
+    CGFloat dx =
+        CGRectGetMidX(rect) -
+        CGRectGetMidX(self.targetRect);
+
+    CGFloat dy =
+        CGRectGetMidY(rect) -
+        CGRectGetMidY(self.targetRect);
+
+    CGFloat distance = hypot(dx, dy);
+
+    CGFloat screenDiagonal = hypot(
+        CGRectGetWidth(screenBounds),
+        CGRectGetHeight(screenBounds)
+    );
+
+    CGFloat allowedDistance =
+        screenDiagonal * (1.0 - morph) + 40.0;
+
+    if (distance > allowedDistance) {
+        return;
+    }
+
+    [self beginClosingAnimationForView:container
+                            progress:progress
+                               morph:morph];
+
+    if (self.closingActive) {
+
+        [self applyClosingMeshForView:container
+                            progress:progress
+                               morph:morph
+                        screenBounds:screenBounds];
+    }
+}
 #pragma mark - Start
 
 - (void)startAfterOpeningContainer:(UIView *)container
                        targetRect:(CGRect)targetRect {
 
     if (!container ||
+        !container.window ||
         CGRectIsEmpty(targetRect) ||
         CGRectIsNull(targetRect)) {
 
@@ -320,11 +944,17 @@
 
     [self stop];
 
+    [self resetClosingState];
+
     self.openingContainer = container;
 
     self.targetRect = targetRect;
 
-    self.startTime = CACurrentMediaTime();
+    self.openingScreenBounds =
+        container.window.screen.bounds;
+
+    self.startTime =
+        CACurrentMediaTime();
 
     self.running = YES;
 
@@ -339,16 +969,17 @@
 
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] CLOSE PROBE START | original=#%lu | class=%{public}@ | target=%{public}@ | containers=%lu",
+        "[Genie15] CLOSE GENIE ARMED | original=#%lu | class=%{public}@ | target=%{public}@ | timeout=%.0fs",
         (unsigned long)originalState.identifier,
         NSStringFromClass(container.class),
         NSStringFromCGRect(targetRect),
-        (unsigned long)self.containers.count
+        (double)GN_CLOSE_PROBE_DURATION
     );
 
     self.displayLink =
-        [CADisplayLink displayLinkWithTarget:self
-                                   selector:@selector(tick:)];
+        [CADisplayLink
+            displayLinkWithTarget:self
+            selector:@selector(tick:)];
 
     self.displayLink.preferredFramesPerSecond =
         GN_CLOSE_PROBE_FPS;
@@ -359,33 +990,37 @@
 }
 
 #pragma mark - Sample container
-
 - (void)sampleContainer:(UIView *)container
                    time:(CFTimeInterval)now {
 
-    if (!container || !container.window) {
+    if (!container ||
+        container != self.openingContainer) {
+
         return;
     }
 
-    GNClosingState *state =
-        [self stateForContainer:container];
+    if (!container.window) {
+
+        if (self.closingActive) {
+
+            [self finishClosingAnimationWithReason:
+                @"WINDOW LOST"];
+        }
+
+        return;
+    }
 
     CGRect rect = CGRectZero;
 
     if (![self getPresentationRect:&rect
                            forView:container]) {
 
-        if (state.hasRect) {
+        if (self.closingActive) {
 
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] CLOSE +%.0fms | #%lu PRESENTATION LOST",
-                [self elapsedMilliseconds],
-                (unsigned long)state.identifier
-            );
+            [self finishClosingAnimationWithReason:
+                @"PRESENTATION LOST"];
 
-            state.hasRect = NO;
-            state.direction = 0;
+            [self stop];
         }
 
         return;
@@ -394,160 +1029,11 @@
     CGRect screenBounds =
         container.window.screen.bounds;
 
-    CGFloat progress =
-        [self progressForRect:rect
-                 screenBounds:screenBounds];
-
-    BOOL original =
-        container == self.openingContainer;
-
-    CGPoint center = CGPointMake(
-        CGRectGetMidX(rect),
-        CGRectGetMidY(rect)
-    );
-
-    BOOL centerVisible =
-        CGRectContainsPoint(screenBounds, center);
-
-    CGFloat targetDX =
-        CGRectGetMidX(rect) -
-        CGRectGetMidX(self.targetRect);
-
-    CGFloat targetDY =
-        CGRectGetMidY(rect) -
-        CGRectGetMidY(self.targetRect);
-
-    CGFloat targetDistance =
-        hypot(targetDX, targetDY);
-
-    BOOL firstSample = !state.hasRect;
-
-    CGFloat delta = firstSample
-        ? 0.0
-        : progress - state.lastProgress;
-
-    NSInteger direction = 0;
-
-    if (delta < -0.0015) {
-
-        direction = -1;
-
-    } else if (delta > 0.0015) {
-
-        direction = 1;
-    }
-
-    BOOL directionChanged =
-        direction != 0 &&
-        direction != state.direction;
-
-    BOOL movedEnough =
-        fabs(progress -
-             state.lastLoggedProgress) >= 0.045;
-
-    BOOL positionChanged =
-        !firstSample &&
-        (
-            fabs(CGRectGetMinX(rect) -
-                 CGRectGetMinX(state.lastRect)) > 1.0
-            ||
-            fabs(CGRectGetMinY(rect) -
-                 CGRectGetMinY(state.lastRect)) > 1.0
-        );
-
-    BOOL periodicMovement =
-        (now - state.lastLogTime) >= 0.15 &&
-        (direction != 0 || positionChanged);
-
-    BOOL reachedIcon =
-        !firstSample &&
-        progress <= 0.015 &&
-        state.lastProgress > 0.015;
-
-    BOOL reachedFullScreen =
-        !firstSample &&
-        progress >= 0.995 &&
-        state.lastProgress < 0.995;
-
-    BOOL shouldLog =
-        firstSample ||
-        directionChanged ||
-        movedEnough ||
-        periodicMovement ||
-        reachedIcon ||
-        reachedFullScreen;
-
-    if (shouldLog) {
-
-        NSString *movement = @"STILL";
-
-        if (direction < 0) {
-
-            movement = @"SHRINK";
-
-        } else if (direction > 0) {
-
-            movement = @"EXPAND";
-        }
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] CLOSE +%.0fms | #%lu %{public}@ | P=%.1f%% | x=%.1f y=%.1f w=%.1f h=%.1f | original=%d center=%d distance=%.1f",
-            [self elapsedMilliseconds],
-            (unsigned long)state.identifier,
-            movement,
-            (double)(progress * 100.0),
-            (double)CGRectGetMinX(rect),
-            (double)CGRectGetMinY(rect),
-            (double)CGRectGetWidth(rect),
-            (double)CGRectGetHeight(rect),
-            (int)original,
-            (int)centerVisible,
-            (double)targetDistance
-        );
-
-        state.lastLoggedProgress = progress;
-
-        state.lastLogTime = now;
-    }
-
-    if (reachedIcon) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] CLOSE +%.0fms | #%lu ICON SIZE REACHED | distance=%.1f | original=%d",
-            [self elapsedMilliseconds],
-            (unsigned long)state.identifier,
-            (double)targetDistance,
-            (int)original
-        );
-    }
-
-    if (reachedFullScreen) {
-
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] CLOSE +%.0fms | #%lu FULLSCREEN REACHED | original=%d",
-            [self elapsedMilliseconds],
-            (unsigned long)state.identifier,
-            (int)original
-        );
-    }
-
-    if (direction != 0) {
-
-        state.direction = direction;
-    }
-
-    state.lastProgress = progress;
-
-    state.lastRect = rect;
-
-    state.hasRect = YES;
+    [self processClosingForContainer:container
+                               rect:rect
+                       screenBounds:screenBounds];
 }
-
 #pragma mark - Display link
-
 - (void)tick:(CADisplayLink *)link {
 
     @autoreleasepool {
@@ -567,7 +1053,7 @@
 
             os_log(
                 OS_LOG_DEFAULT,
-                "[Genie15] CLOSE PROBE TIMEOUT"
+                "[Genie15] CLOSE GENIE ARM TIMEOUT"
             );
 
             [self stop];
@@ -577,22 +1063,32 @@
 
         @try {
 
-            NSArray<UIView *> *views =
-                self.containers.allObjects;
+            UIView *container =
+                self.openingContainer;
 
-            for (UIView *view in views) {
+            if (!container) {
 
-                [self sampleContainer:view
-                                 time:now];
+                [self finishClosingAnimationWithReason:
+                    @"CONTAINER RELEASED"];
+
+                [self stop];
+
+                return;
             }
+
+            [self sampleContainer:container
+                             time:now];
 
         } @catch (NSException *exception) {
 
             os_log(
                 OS_LOG_DEFAULT,
-                "[Genie15] CLOSE exception: %{public}@",
+                "[Genie15] CLOSE GENIE exception: %{public}@",
                 exception.reason
             );
+
+            [self finishClosingAnimationWithReason:
+                @"EXCEPTION"];
 
             [self stop];
         }
@@ -665,15 +1161,24 @@
 
     self.displayLink = nil;
 
+    if (self.closingActive ||
+        self.closingInstalledMesh) {
+
+        [self finishClosingAnimationWithReason:
+            @"STOPPED"];
+    }
+
     self.openingContainer = nil;
 
     [self.states removeAllObjects];
+
+    [self resetClosingState];
 
     if (wasRunning) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] CLOSE PROBE STOPPED"
+            "[Genie15] CLOSE GENIE observation stopped"
         );
     }
 }
