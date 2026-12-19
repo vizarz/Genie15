@@ -7,8 +7,11 @@
 #import <os/log.h>
 #import <math.h>
 
-#define GN_CLOSE_PROBE_DURATION 30.0
-#define GN_CLOSE_PROBE_FPS 60
+#define GN_CLOSE_IDLE_FPS 20
+#define GN_CLOSE_ACTIVE_FPS 60
+
+#define GN_CLOSE_IDLE_DELAY 0.45
+#define GN_CLOSE_MOVEMENT_THRESHOLD 0.35
 
 #define GN_CLOSE_MORPH_THRESHOLD 0.020
 #define GN_CLOSE_END_PROGRESS 0.015
@@ -17,6 +20,8 @@
 #define GN_CLOSE_STALL_DURATION 0.30
 
 #define GN_CLOSE_MIN_PROGRESS_CHANGE 0.0005
+
+#define GN_CLOSE_PRESENTATION_GRACE 3.0
 
 #pragma mark - Container state
 
@@ -102,7 +107,31 @@
 
 @property (nonatomic, assign)
     CGRect openingScreenBounds;
+#pragma mark - Adaptive observation
 
+@property (nonatomic, assign)
+    BOOL highFrequencyMode;
+
+@property (nonatomic, assign)
+    BOOL hasLastObservedRect;
+
+@property (nonatomic, assign)
+    CGRect lastObservedRect;
+
+@property (nonatomic, assign)
+    CFTimeInterval lastGeometryMovement;
+
+@property (nonatomic, assign)
+    CFTimeInterval presentationLostTime;
+
+@property (nonatomic, assign)
+    BOOL closingBlocked;
+
+@property (nonatomic, assign)
+    NSUInteger observationCallbacks;
+
+@property (nonatomic, assign)
+    NSUInteger highFrequencyCallbacks;
 @end
 
 @implementation GNClosingProbe
@@ -343,6 +372,132 @@
 
     return MAX(0.0, MIN(1.0, value));
 }
+#pragma mark - Adaptive display link
+
+- (void)resetAdaptiveObservation {
+
+    self.highFrequencyMode = NO;
+
+    self.hasLastObservedRect = NO;
+
+    self.lastObservedRect = CGRectZero;
+
+    self.lastGeometryMovement =
+        CACurrentMediaTime();
+
+    self.presentationLostTime = 0.0;
+
+    self.closingBlocked = NO;
+
+    self.observationCallbacks = 0;
+
+    self.highFrequencyCallbacks = 0;
+}
+
+- (void)setHighFrequencyObservation:(BOOL)enabled {
+
+    if (!self.displayLink) {
+        return;
+    }
+
+    if (self.highFrequencyMode == enabled) {
+        return;
+    }
+
+    self.highFrequencyMode = enabled;
+
+    NSInteger requestedFPS =
+        enabled
+            ? GN_CLOSE_ACTIVE_FPS
+            : GN_CLOSE_IDLE_FPS;
+
+    self.displayLink.preferredFramesPerSecond =
+        requestedFPS;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] ADAPTIVE mode=%{public}@ | requestedFPS=%ld",
+        enabled ? @"ACTIVE" : @"IDLE",
+        (long)requestedFPS
+    );
+}
+
+- (CGFloat)geometryDifferenceFromRect:(CGRect)first
+                               toRect:(CGRect)second {
+
+    CGFloat dx =
+        fabs(
+            CGRectGetMinX(first) -
+            CGRectGetMinX(second)
+        );
+
+    CGFloat dy =
+        fabs(
+            CGRectGetMinY(first) -
+            CGRectGetMinY(second)
+        );
+
+    CGFloat dw =
+        fabs(
+            CGRectGetWidth(first) -
+            CGRectGetWidth(second)
+        );
+
+    CGFloat dh =
+        fabs(
+            CGRectGetHeight(first) -
+            CGRectGetHeight(second)
+        );
+
+    return MAX(
+        MAX(dx, dy),
+        MAX(dw, dh)
+    );
+}
+
+- (void)updateObservationFrequencyForRect:
+    (CGRect)rect
+                                    time:
+    (CFTimeInterval)now {
+
+    if (!self.hasLastObservedRect) {
+
+        self.hasLastObservedRect = YES;
+
+        self.lastObservedRect = rect;
+
+        self.lastGeometryMovement = now;
+
+        return;
+    }
+
+    CGFloat difference =
+        [self geometryDifferenceFromRect:
+            self.lastObservedRect
+                                 toRect:rect];
+
+    self.lastObservedRect = rect;
+
+    BOOL moving =
+        difference >= GN_CLOSE_MOVEMENT_THRESHOLD;
+
+    if (moving || self.closingActive) {
+
+        self.lastGeometryMovement = now;
+
+        [self setHighFrequencyObservation:YES];
+
+        return;
+    }
+
+    CFTimeInterval idleDuration =
+        now - self.lastGeometryMovement;
+
+    if (idleDuration >= GN_CLOSE_IDLE_DELAY) {
+
+        [self setHighFrequencyObservation:NO];
+    }
+}
 #pragma mark - Native Genie closing
 
 - (CGFloat)clampedValue:(CGFloat)value {
@@ -439,7 +594,12 @@
     (NSString *)reason {
 
     BOOL wasActive = self.closingActive;
+    if (wasActive) {
 
+        self.closingBlocked = YES;
+
+        self.sawFullScreen = NO;
+    }
     NSUInteger updates =
         self.closingMeshUpdates;
 
@@ -785,17 +945,32 @@
     // Confirm an actual fullscreen application.
     // Width alone is not sufficient.
 
-    if (progress >= 0.98 &&
+        BOOL fullscreen =
+        progress >= 0.98 &&
         morph < GN_CLOSE_MORPH_THRESHOLD &&
         fabs(CGRectGetMidX(rect) -
              CGRectGetMidX(screenBounds)) < 20.0 &&
         fabs(CGRectGetMidY(rect) -
-             CGRectGetMidY(screenBounds)) < 30.0) {
+             CGRectGetMidY(screenBounds)) < 30.0;
+
+    if (fullscreen && !self.closingActive) {
+
+        if (self.closingBlocked) {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] CLOSE GENIE rearmed after fullscreen"
+            );
+        }
 
         self.sawFullScreen = YES;
+
+        self.closingBlocked = NO;
     }
 
-    if (!self.sawFullScreen) {
+    if (!self.sawFullScreen ||
+        self.closingBlocked) {
+
         return;
     }
 
@@ -929,22 +1104,27 @@
                         screenBounds:screenBounds];
     }
 }
-#pragma mark - Start
-
 - (void)startAfterOpeningContainer:(UIView *)container
                        targetRect:(CGRect)targetRect {
+
+    [self stop];
 
     if (!container ||
         !container.window ||
         CGRectIsEmpty(targetRect) ||
-        CGRectIsNull(targetRect)) {
+        CGRectIsNull(targetRect) ||
+        CGRectIsInfinite(targetRect)) {
 
         return;
     }
 
-    [self stop];
+    if (![GNNativeMesh isSupported]) {
+        return;
+    }
 
     [self resetClosingState];
+
+    [self resetAdaptiveObservation];
 
     self.openingContainer = container;
 
@@ -969,11 +1149,10 @@
 
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] CLOSE GENIE ARMED | original=#%lu | class=%{public}@ | target=%{public}@ | timeout=%.0fs",
+        "[Genie15] CLOSE GENIE ARMED | original=#%lu | class=%{public}@ | target=%{public}@ | adaptive=YES",
         (unsigned long)originalState.identifier,
         NSStringFromClass(container.class),
-        NSStringFromCGRect(targetRect),
-        (double)GN_CLOSE_PROBE_DURATION
+        NSStringFromCGRect(targetRect)
     );
 
     self.displayLink =
@@ -982,14 +1161,12 @@
             selector:@selector(tick:)];
 
     self.displayLink.preferredFramesPerSecond =
-        GN_CLOSE_PROBE_FPS;
+        GN_CLOSE_IDLE_FPS;
 
     [self.displayLink
         addToRunLoop:[NSRunLoop mainRunLoop]
         forMode:NSRunLoopCommonModes];
 }
-
-#pragma mark - Sample container
 - (void)sampleContainer:(UIView *)container
                    time:(CFTimeInterval)now {
 
@@ -1001,19 +1178,21 @@
 
     if (!container.window) {
 
-        if (self.closingActive) {
+        [self finishClosingAnimationWithReason:
+            @"WINDOW LOST"];
 
-            [self finishClosingAnimationWithReason:
-                @"WINDOW LOST"];
-        }
+        [self stop];
 
         return;
     }
 
     CGRect rect = CGRectZero;
 
-    if (![self getPresentationRect:&rect
-                           forView:container]) {
+    BOOL available =
+        [self getPresentationRect:&rect
+                           forView:container];
+
+    if (!available) {
 
         if (self.closingActive) {
 
@@ -1021,45 +1200,74 @@
                 @"PRESENTATION LOST"];
 
             [self stop];
+
+            return;
+        }
+
+        if (self.presentationLostTime <= 0.0) {
+
+            self.presentationLostTime = now;
+        }
+
+        self.hasLastObservedRect = NO;
+
+        self.previousWidthProgress = -1.0;
+
+        self.previousMorph = -1.0;
+
+        [self setHighFrequencyObservation:NO];
+
+        if (now - self.presentationLostTime >
+            GN_CLOSE_PRESENTATION_GRACE) {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] ADAPTIVE presentation unavailable for %.1fs",
+                (double)GN_CLOSE_PRESENTATION_GRACE
+            );
+
+            [self stop];
         }
 
         return;
     }
 
+    self.presentationLostTime = 0.0;
+
     CGRect screenBounds =
         container.window.screen.bounds;
+
+    [self updateObservationFrequencyForRect:rect
+                                      time:now];
 
     [self processClosingForContainer:container
                                rect:rect
                        screenBounds:screenBounds];
+
+    if (self.closingActive) {
+
+        [self setHighFrequencyObservation:YES];
+    }
 }
-#pragma mark - Display link
 - (void)tick:(CADisplayLink *)link {
 
     @autoreleasepool {
 
-        if (!self.running) {
-
-            [self stop];
+        if (!self.running ||
+            link != self.displayLink) {
 
             return;
+        }
+
+        self.observationCallbacks++;
+
+        if (self.highFrequencyMode) {
+
+            self.highFrequencyCallbacks++;
         }
 
         CFTimeInterval now =
             CACurrentMediaTime();
-
-        if (now - self.startTime >
-            GN_CLOSE_PROBE_DURATION) {
-
-            os_log(
-                OS_LOG_DEFAULT,
-                "[Genie15] CLOSE GENIE ARM TIMEOUT"
-            );
-
-            [self stop];
-
-            return;
-        }
 
         @try {
 
@@ -1150,10 +1358,24 @@
 }
 
 #pragma mark - Stop
-
 - (void)stop {
 
     BOOL wasRunning = self.running;
+
+    CFTimeInterval duration = 0.0;
+
+    if (wasRunning) {
+
+        duration =
+            CACurrentMediaTime() -
+            self.startTime;
+    }
+
+    NSUInteger callbacks =
+        self.observationCallbacks;
+
+    NSUInteger activeCallbacks =
+        self.highFrequencyCallbacks;
 
     self.running = NO;
 
@@ -1174,11 +1396,22 @@
 
     [self resetClosingState];
 
+    [self resetAdaptiveObservation];
+
     if (wasRunning) {
+
+        double averageFrequency =
+            duration > 0.0
+                ? (double)callbacks / duration
+                : 0.0;
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] CLOSE GENIE observation stopped"
+            "[Genie15] ADAPTIVE STOP | duration=%.3fs | callbacks=%lu | activeCallbacks=%lu | average=%.1fHz",
+            duration,
+            (unsigned long)callbacks,
+            (unsigned long)activeCallbacks,
+            averageFrequency
         );
     }
 }
