@@ -14,7 +14,8 @@ Genie15_FILES = Tweak.xm \
                 GNGenieAnimator.m \
                 GNIconPreview.m \
                 GNMeshAnimator.m \
-                GNNativeMesh.m
+                GNNativeMesh.m \
+                GNSystemAnimator.m
 
 Genie15_CFLAGS = -fobjc-arc
 

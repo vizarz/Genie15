@@ -2,6 +2,7 @@
 #import "GNGenieAnimator.h"
 #import "GNMeshAnimator.h"
 #import "GNNativeMesh.h"
+#import "GNSystemAnimator.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
@@ -368,7 +369,7 @@
     return nil;
 }
 
-#pragma mark - Gesture handling
+#pragma mark - System transition experiment
 
 - (void)handleGesture:(UITapGestureRecognizer *)gesture {
 
@@ -395,7 +396,7 @@
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] No visible icon found"
+            "[Genie15] SYSTEM no icon found"
         );
 
         return;
@@ -409,27 +410,22 @@
         return;
     }
 
-    GNAnimationStyle style =
-        self.nextStyle;
+    // Первый тест настоящего приложения
+    // проводим с выраженным macOS Style.
 
-    self.nextStyle =
-        style == GNAnimationStyleMacOS
-        ? GNAnimationStyleIOS
-        : GNAnimationStyleMacOS;
+    GNAnimationStyle style =
+        GNAnimationStyleMacOS;
 
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] Native preview | "
-        "target=%{public}@ style=%{public}@",
-        NSStringFromCGRect(targetRect),
-        style == GNAnimationStyleMacOS
-        ? @"macOS"
-        : @"iOS"
+        "[Genie15] SYSTEM selected icon: %{public}@",
+        NSStringFromCGRect(targetRect)
     );
 
-    [GNNativeMesh runDemoInView:self.hostView
-                    targetRect:targetRect
-                         style:style];
+    [[GNSystemAnimator sharedInstance]
+        armWithTargetRect:targetRect
+                fromView:self.hostView
+                   style:style];
 }
 
 #pragma mark - Preview animation

@@ -1074,5 +1074,237 @@ static GNNativeMesh *GNActiveDemo = nil;
         GNActiveDemo = nil;
     }
 }
+#pragma mark - System layer access
 
++ (id)meshForLayer:(CALayer *)layer {
+
+    if (!layer ||
+        ![layer respondsToSelector:
+            @selector(meshTransform)]) {
+
+        return nil;
+    }
+
+    return [layer meshTransform];
+}
+
++ (void)setMesh:(id)mesh
+       forLayer:(CALayer *)layer {
+
+    if (!layer ||
+        ![layer respondsToSelector:
+            @selector(setMeshTransform:)]) {
+
+        return;
+    }
+
+    [CATransaction begin];
+
+    @try {
+
+        [CATransaction setDisableActions:YES];
+
+        [layer setMeshTransform:mesh];
+
+    } @finally {
+
+        [CATransaction commit];
+    }
+}
+
+#pragma mark - System transition geometry
+
++ (id)systemMeshWithProgress:(CGFloat)progress
+                  targetRect:(CGRect)targetRect
+                screenBounds:(CGRect)screenBounds
+                       style:(GNAnimationStyle)style {
+
+    CGFloat p = GNNativeClamp(progress);
+
+    if (CGRectIsEmpty(screenBounds) ||
+        CGRectIsEmpty(targetRect)) {
+
+        return nil;
+    }
+
+    Class meshClass =
+        NSClassFromString(
+            @"CAMutableMeshTransform"
+        );
+
+    if (!meshClass) {
+
+        return nil;
+    }
+
+    id<GNMutableMeshAPI> mesh =
+        [[meshClass alloc] init];
+
+    if (!mesh ||
+        [mesh vertexCount] != 0) {
+
+        return nil;
+    }
+
+    const NSUInteger columns = 6;
+
+    const NSUInteger rows = 24;
+
+    const NSUInteger stride = columns + 1;
+
+    BOOL macStyle =
+        style == GNAnimationStyleMacOS;
+
+    // В первом системном тесте используем
+    // умеренную интенсивность деформации.
+
+    CGFloat squeezeStrength =
+        macStyle ? 0.58 : 0.34;
+
+    CGFloat stretchStrength =
+        macStyle ? 0.38 : 0.20;
+
+    CGFloat intensity =
+        sin(M_PI * p);
+
+    intensity =
+        GNNativeClamp(intensity);
+
+    BOOL targetBelow =
+        CGRectGetMidY(targetRect) >=
+        CGRectGetMidY(screenBounds);
+
+    CGFloat screenWidth =
+        CGRectGetWidth(screenBounds);
+
+    CGFloat targetNormalizedX =
+        (CGRectGetMidX(targetRect) -
+         CGRectGetMinX(screenBounds))
+        / screenWidth;
+
+    targetNormalizedX =
+        GNNativeClamp(targetNormalizedX);
+
+    // Направление влево или вправо.
+
+    CGFloat directionX =
+        targetNormalizedX * 2.0 - 1.0;
+
+    for (NSUInteger row = 0;
+         row <= rows;
+         row++) {
+
+        CGFloat v =
+            (CGFloat)row / rows;
+
+        CGFloat orientedV =
+            targetBelow ? v : 1.0 - v;
+
+        CGFloat influence =
+            GNNativeSmooth(orientedV);
+
+        CGFloat localIntensity =
+            intensity * influence;
+
+        // Дополнительное сужение.
+        // Масштабированием уже занимается iOS.
+
+        CGFloat width =
+            1.0 -
+            squeezeStrength *
+            localIntensity;
+
+        // Смещение узкой части
+        // в сторону выбранной иконки.
+
+        CGFloat centerX =
+            0.5 +
+            directionX *
+            (1.0 - width) *
+            0.5;
+
+        CGFloat verticalWarp =
+            stretchStrength *
+            intensity *
+            orientedV *
+            (1.0 - orientedV);
+
+        CGFloat warpedV =
+            orientedV + verticalWarp;
+
+        CGFloat y =
+            targetBelow
+            ? warpedV
+            : 1.0 - warpedV;
+
+        for (NSUInteger column = 0;
+             column <= columns;
+             column++) {
+
+            CGFloat u =
+                (CGFloat)column / columns;
+
+            CGFloat x =
+                centerX + (u - 0.5) * width;
+
+            GNNativeVertex vertex = {0};
+
+            vertex.from =
+                CGPointMake(u, v);
+
+            vertex.to.x = x;
+
+            vertex.to.y = y;
+
+            vertex.to.z = 0.0;
+
+            [mesh addVertex:vertex];
+        }
+    }
+
+    NSUInteger expectedVertexCount =
+        (columns + 1) * (rows + 1);
+
+    if ([mesh vertexCount] !=
+        expectedVertexCount) {
+
+        return nil;
+    }
+
+    for (NSUInteger row = 0;
+         row < rows;
+         row++) {
+
+        for (NSUInteger column = 0;
+             column < columns;
+             column++) {
+
+            uint32_t topLeft =
+                (uint32_t)(row * stride + column);
+
+            uint32_t topRight =
+                topLeft + 1;
+
+            uint32_t bottomLeft =
+                topLeft + (uint32_t)stride;
+
+            uint32_t bottomRight =
+                bottomLeft + 1;
+
+            GNNativeFace face = {0};
+
+            face.indices[0] = topLeft;
+
+            face.indices[1] = topRight;
+
+            face.indices[2] = bottomRight;
+
+            face.indices[3] = bottomLeft;
+
+            [mesh addFace:face];
+        }
+    }
+
+    return mesh;
+}
 @end

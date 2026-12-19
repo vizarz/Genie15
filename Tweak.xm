@@ -6,13 +6,21 @@
 
 #import "GNIconPreview.h"
 #import "GNNativeMesh.h"
+#import "GNSystemAnimator.h"
 
-#define GN_VERSION "0.0.10"
+#define GN_VERSION "0.1.0"
+
+#pragma mark - Interfaces
 
 @interface SBHomeScreenViewController : UIViewController
 @end
 
+@interface SBFluidSwitcherItemContainer : UIView
+@end
+
 #pragma mark - Home screen
+
+%group GNHomeScreen
 
 %hook SBHomeScreenViewController
 
@@ -33,8 +41,43 @@
 
     %orig;
 
+    // Останавливаем только автономный
+    // предпросмотр карточки.
+
     [GNNativeMesh stopDemo];
+
+    // GNSystemAnimator здесь не останавливаем:
+    // домашний экран может исчезнуть до завершения
+    // системного перехода.
 }
+
+%end
+
+%end
+
+#pragma mark - Application container
+
+%group GNApplicationContainer
+
+%hook SBFluidSwitcherItemContainer
+
+- (void)didMoveToWindow {
+
+    %orig;
+
+    if (self.window) {
+
+        [[GNSystemAnimator sharedInstance]
+            registerContainer:self];
+
+    } else {
+
+        [[GNSystemAnimator sharedInstance]
+            unregisterContainer:self];
+    }
+}
+
+%end
 
 %end
 
@@ -58,7 +101,7 @@
             [homeClass isSubclassOfClass:
                 [UIViewController class]]) {
 
-            %init;
+            %init(GNHomeScreen);
 
             os_log(
                 OS_LOG_DEFAULT,
@@ -72,9 +115,32 @@
         os_log(
             OS_LOG_DEFAULT,
             "[Genie15] Native Mesh API: %{public}@",
-            supported
-            ? @"SUPPORTED"
-            : @"UNSUPPORTED"
+            supported ? @"SUPPORTED" : @"UNSUPPORTED"
         );
+
+        Class containerClass =
+            NSClassFromString(
+                @"SBFluidSwitcherItemContainer"
+            );
+
+        if (supported &&
+            containerClass &&
+            [containerClass isSubclassOfClass:
+                [UIView class]]) {
+
+            %init(GNApplicationContainer);
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] SYSTEM container integration enabled"
+            );
+
+        } else {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] SYSTEM integration unavailable"
+            );
+        }
     }
 }

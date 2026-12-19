@@ -17,4 +17,16 @@
 
 - (void)updateProgress:(CGFloat)progress;
 
+// System transition API
+
++ (id)systemMeshWithProgress:(CGFloat)progress
+                  targetRect:(CGRect)targetRect
+                screenBounds:(CGRect)screenBounds
+                       style:(GNAnimationStyle)style;
+
++ (id)meshForLayer:(CALayer *)layer;
+
++ (void)setMesh:(id)mesh
+       forLayer:(CALayer *)layer;
+
 @end
