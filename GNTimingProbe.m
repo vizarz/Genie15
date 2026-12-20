@@ -496,14 +496,15 @@
     self.startTime = CACurrentMediaTime();
     self.lastSampleTime = 0.0;
 
-    GN_TIME_LOG(
-        "START | mode=%{public}@ | "
-        "container=%{public}@ | "
-        "layer=%{public}@",
-
-        [self modeName],
-        NSStringFromClass(container.class),
-        NSStringFromClass(container.layer.class)
+        GN_TIME_LOG(
+        "IDENTITY | mode=%{public}@ "
+        "| container=%{public}p "
+        "| layer=%{public}p "
+        "| time=%.6f",
+        closing ? @"CLOSE" : @"OPEN",
+        (__bridge void *)container,
+        (__bridge void *)container.layer,
+        CACurrentMediaTime()
     );
 }
 
