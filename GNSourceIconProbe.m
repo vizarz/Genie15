@@ -4,31 +4,55 @@
 #import <os/log.h>
 #import <math.h>
 
-#define GN_SOURCE_ICON_ENABLED 1
+#define GN_PERSISTENT_ICON_ENABLED 1
 
-#define GN_SOURCE_MAX_DEPTH 10
-#define GN_SOURCE_MAX_VISITED 96
-#define GN_SOURCE_MAX_PARENTS 12
+#define GN_PI_MAX_SEARCH_DEPTH 10
+#define GN_PI_MAX_SEARCH_VISITS 96
 
-#define GN_SOURCE_LOG(...) \
-    os_log(OS_LOG_DEFAULT, "[Genie15] SOURCEICON " __VA_ARGS__)
+#define GN_PI_MAX_POSITION_ERROR 24.0
+#define GN_PI_MAX_SIZE_ERROR 10.0
+
+#define GN_PI_OVERRIDE_DURATION 0.180
+#define GN_PI_REFRESH_INTERVAL 0.065
+
+#define GN_PI_HANDOFF_INTERVAL 0.060
+#define GN_PI_HANDOFF_TIMEOUT 1.200
+
+#define GN_PI_RESTORED_OPACITY 0.995
+
+static NSString * const GNPersistentIconAnimationKey =
+    @"com.genie15.sourceIcon.visibility";
+
+#define GN_PI_LOG(...) \
+    os_log(OS_LOG_DEFAULT, "[Genie15] PERSISTICON " __VA_ARGS__)
 
 @interface GNSourceIconProbe ()
 
 @property (nonatomic, weak) UIView *iconView;
 @property (nonatomic, weak) UIView *imageView;
 
+@property (nonatomic, weak) UIWindow *sourceWindow;
+@property (nonatomic, weak) CALayer *overrideLayer;
+
 @property (nonatomic, assign) BOOL captured;
+@property (nonatomic, assign) BOOL opened;
 @property (nonatomic, assign) BOOL closing;
+@property (nonatomic, assign) BOOL handoff;
+@property (nonatomic, assign) BOOL overrideInstalled;
 
 @property (nonatomic, assign) NSUInteger generation;
-@property (nonatomic, assign) NSUInteger stageIndex;
 @property (nonatomic, assign) NSUInteger visitedCount;
+@property (nonatomic, assign) NSUInteger updateCount;
+@property (nonatomic, assign) NSUInteger handoffChecks;
 
-@property (nonatomic, assign) CFTimeInterval captureTime;
-@property (nonatomic, assign) CFTimeInterval closingTime;
-
+@property (nonatomic, assign) CGRect capturedRect;
 @property (nonatomic, assign) CGRect targetRect;
+
+@property (nonatomic, assign) CFTimeInterval closingStartTime;
+@property (nonatomic, assign) CFTimeInterval handoffStartTime;
+@property (nonatomic, assign) CFTimeInterval lastOverrideTime;
+
+@property (nonatomic, assign) CGFloat lastLoggedMorph;
 
 @end
 
@@ -49,14 +73,82 @@
     return instance;
 }
 
+#pragma mark - Geometry
+
+- (BOOL)isValidRect:(CGRect)rect
+{
+    return
+        isfinite(rect.origin.x) &&
+        isfinite(rect.origin.y) &&
+        isfinite(rect.size.width) &&
+        isfinite(rect.size.height) &&
+        !CGRectIsNull(rect) &&
+        !CGRectIsInfinite(rect) &&
+        !CGRectIsEmpty(rect);
+}
+
+- (CGRect)screenRectForView:(UIView *)view
+{
+    UIWindow *window = view.window;
+
+    if (!view || !window) {
+        return CGRectNull;
+    }
+
+    CGRect rect =
+        [view convertRect:view.bounds
+                   toView:window];
+
+    rect =
+        [window convertRect:rect
+          toCoordinateSpace:window.screen.coordinateSpace];
+
+    if (![self isValidRect:rect]) {
+        return CGRectNull;
+    }
+
+    return rect;
+}
+
+- (BOOL)rect:(CGRect)first
+ matchesRect:(CGRect)second
+{
+    if (![self isValidRect:first] ||
+        ![self isValidRect:second]) {
+        return NO;
+    }
+
+    CGFloat dx =
+        fabs(CGRectGetMidX(first) -
+             CGRectGetMidX(second));
+
+    CGFloat dy =
+        fabs(CGRectGetMidY(first) -
+             CGRectGetMidY(second));
+
+    CGFloat dw =
+        fabs(CGRectGetWidth(first) -
+             CGRectGetWidth(second));
+
+    CGFloat dh =
+        fabs(CGRectGetHeight(first) -
+             CGRectGetHeight(second));
+
+    return
+        dx <= GN_PI_MAX_POSITION_ERROR &&
+        dy <= GN_PI_MAX_POSITION_ERROR &&
+        dw <= GN_PI_MAX_SIZE_ERROR &&
+        dh <= GN_PI_MAX_SIZE_ERROR;
+}
+
 #pragma mark - Icon discovery
 
 - (UIView *)findIconImageInView:(UIView *)view
                          depth:(NSUInteger)depth
 {
     if (!view ||
-        depth > GN_SOURCE_MAX_DEPTH ||
-        self.visitedCount >= GN_SOURCE_MAX_VISITED) {
+        depth > GN_PI_MAX_SEARCH_DEPTH ||
+        self.visitedCount >= GN_PI_MAX_SEARCH_VISITS) {
         return nil;
     }
 
@@ -84,429 +176,346 @@
     return nil;
 }
 
-#pragma mark - Geometry
+#pragma mark - Validation
 
-- (BOOL)isValidRect:(CGRect)rect
+- (BOOL)validateSource
 {
-    return
-        isfinite(rect.origin.x) &&
-        isfinite(rect.origin.y) &&
-        isfinite(rect.size.width) &&
-        isfinite(rect.size.height) &&
-        !CGRectIsNull(rect) &&
-        !CGRectIsInfinite(rect) &&
-        !CGRectIsEmpty(rect);
+    UIView *icon = self.iconView;
+
+    UIView *image = self.imageView;
+
+    UIWindow *window = self.sourceWindow;
+
+    if (!icon || !image || !window) {
+        return NO;
+    }
+
+    if (icon.window != window ||
+        image.window != window) {
+        return NO;
+    }
+
+    if (![image isDescendantOfView:icon]) {
+        return NO;
+    }
+
+    Class imageClass =
+        NSClassFromString(@"SBIconImageView");
+
+    if (!imageClass ||
+        ![image isKindOfClass:imageClass]) {
+        return NO;
+    }
+
+    if (icon.hidden ||
+        image.hidden ||
+        image.layer.hidden) {
+        return NO;
+    }
+
+    if (!image.layer.contents) {
+        return NO;
+    }
+
+    if (self.overrideInstalled &&
+        self.overrideLayer != image.layer) {
+        return NO;
+    }
+
+    CGRect currentRect =
+        [self screenRectForView:image];
+
+    if (![self rect:currentRect
+        matchesRect:self.targetRect]) {
+        return NO;
+    }
+
+    return YES;
 }
 
-- (NSString *)modelRectForView:(UIView *)view
+#pragma mark - Presentation opacity
+
+- (CGFloat)displayOpacityForLayer:(CALayer *)layer
 {
-    UIWindow *window = view.window;
-
-    if (!view || !window) {
-        return @"unavailable";
-    }
-
-    CGRect rect =
-        [view convertRect:view.bounds
-                   toView:window];
-
-    rect =
-        [window convertRect:rect
-          toCoordinateSpace:window.screen.coordinateSpace];
-
-    if (![self isValidRect:rect]) {
-        return @"invalid";
-    }
-
-    return NSStringFromCGRect(rect);
-}
-
-- (NSString *)presentationRectForView:(UIView *)view
-{
-    UIWindow *window = view.window;
-
-    if (!view || !window) {
-        return @"unavailable";
-    }
-
     CALayer *presentation =
-        (CALayer *)view.layer.presentationLayer;
-
-    CALayer *windowPresentation =
-        (CALayer *)window.layer.presentationLayer;
-
-    if (!presentation || !windowPresentation) {
-        return @"unavailable";
-    }
-
-    CALayer *current = presentation;
-
-    BOOL connected = NO;
-
-    for (NSUInteger i = 0;
-         current && i < 128;
-         i++) {
-
-        if (current == windowPresentation) {
-            connected = YES;
-            break;
-        }
-
-        current = current.superlayer;
-    }
-
-    if (!connected) {
-        return @"disconnected";
-    }
-
-    CGRect rect =
-        [presentation convertRect:presentation.bounds
-                          toLayer:windowPresentation];
-
-    rect =
-        [window convertRect:rect
-          toCoordinateSpace:window.screen.coordinateSpace];
-
-    if (![self isValidRect:rect]) {
-        return @"invalid";
-    }
-
-    return NSStringFromCGRect(rect);
-}
-
-#pragma mark - Visibility
-
-- (CGFloat)effectivePresentationOpacityForLayer:(CALayer *)layer
-{
-    CALayer *current =
         (CALayer *)layer.presentationLayer;
 
-    if (!current) {
+    if (!presentation) {
         return -1.0;
     }
 
-    CGFloat opacity = 1.0;
+    return presentation.opacity;
+}
 
-    for (NSUInteger i = 0;
-         current && i < 128;
-         i++) {
+#pragma mark - Override cleanup
 
-        if (current.hidden) {
-            return 0.0;
+- (void)removeOverride
+{
+    CALayer *layer = self.overrideLayer;
+
+    if (self.overrideInstalled && layer) {
+
+        @try {
+
+            [CATransaction begin];
+
+            @try {
+
+                [CATransaction setDisableActions:YES];
+
+                [layer removeAnimationForKey:
+                    GNPersistentIconAnimationKey];
+
+            } @finally {
+
+                [CATransaction commit];
+            }
+
+        } @catch (NSException *exception) {
+
+            GN_PI_LOG(
+                "REMOVE EXCEPTION | reason=%{public}@",
+                exception.reason
+            );
         }
-
-        opacity *= current.opacity;
-
-        current = current.superlayer;
     }
 
-    return opacity;
+    self.overrideInstalled = NO;
+    self.overrideLayer = nil;
+
+    self.lastOverrideTime = 0.0;
 }
 
-- (NSString *)animationKeysForLayer:(CALayer *)layer
+- (void)resetWithReason:(NSString *)reason
 {
-    NSArray<NSString *> *keys = layer.animationKeys;
+    BOOL wasActive =
+        self.closing ||
+        self.handoff ||
+        self.overrideInstalled;
 
-    if (keys.count == 0) {
-        return @"none";
-    }
+    self.generation++;
 
-    NSUInteger count = MIN((NSUInteger)8, keys.count);
+    [self removeOverride];
 
-    NSArray<NSString *> *limited =
-        [keys subarrayWithRange:NSMakeRange(0, count)];
+    self.captured = NO;
+    self.opened = NO;
+    self.closing = NO;
+    self.handoff = NO;
 
-    return [limited componentsJoinedByString:@","];
-}
+    self.iconView = nil;
+    self.imageView = nil;
+    self.sourceWindow = nil;
 
-#pragma mark - View report
+    self.capturedRect = CGRectNull;
+    self.targetRect = CGRectNull;
 
-- (void)reportView:(UIView *)view
-              role:(NSString *)role
-             stage:(NSString *)stage
-{
-    if (!view) {
+    if (wasActive) {
 
-        GN_SOURCE_LOG(
-            "VIEW | stage=%{public}@ | "
-            "role=%{public}@ | LOST",
-            stage,
-            role
-        );
+        GN_PI_LOG(
+            "RELEASE | reason=%{public}@ | "
+            "overrides=%lu | checks=%lu",
 
-        return;
-    }
-
-    CALayer *layer = view.layer;
-
-    CALayer *presentation =
-        (CALayer *)layer.presentationLayer;
-
-    CGFloat displayOpacity =
-        presentation ? presentation.opacity : -1.0;
-
-    NSInteger displayHidden =
-        presentation ? (NSInteger)presentation.hidden : -1;
-
-    CGFloat effective =
-        [self effectivePresentationOpacityForLayer:layer];
-
-    NSString *modelRect =
-        [self modelRectForView:view];
-
-    NSString *displayRect =
-        [self presentationRectForView:view];
-
-    NSString *animations =
-        [self animationKeysForLayer:layer];
-
-    NSString *className =
-        NSStringFromClass(view.class);
-
-    GN_SOURCE_LOG(
-        "VIEW | stage=%{public}@ | "
-        "role=%{public}@ | "
-        "class=%{public}@ | "
-        "attached=%d | "
-        "hidden=%d/%ld | "
-        "alpha=%.3f | "
-        "model=%.3f | "
-        "display=%.3f | "
-        "effective=%.3f | "
-        "contents=%d | "
-        "mask=%d | "
-        "children=%lu",
-
-        stage,
-        role,
-        className,
-        (int)(view.window != nil),
-        (int)layer.hidden,
-        (long)displayHidden,
-        (double)view.alpha,
-        (double)layer.opacity,
-        (double)displayOpacity,
-        (double)effective,
-        (int)(layer.contents != nil),
-        (int)(layer.mask != nil),
-        (unsigned long)layer.sublayers.count
-    );
-
-    GN_SOURCE_LOG(
-        "GEOMETRY | stage=%{public}@ | "
-        "role=%{public}@ | "
-        "model=%{public}@ | "
-        "display=%{public}@ | "
-        "animations=%{public}@",
-
-        stage,
-        role,
-        modelRect,
-        displayRect,
-        animations
-    );
-}
-
-#pragma mark - Parent layer inspection
-
-- (void)reportParentsOfView:(UIView *)view
-                      stage:(NSString *)stage
-{
-    if (!view) {
-        return;
-    }
-
-    CALayer *current = view.layer.superlayer;
-
-    for (NSUInteger i = 0;
-         current && i < GN_SOURCE_MAX_PARENTS;
-         i++) {
-
-        CALayer *presentation =
-            (CALayer *)current.presentationLayer;
-
-        CGFloat display =
-            presentation ? presentation.opacity : -1.0;
-
-        NSInteger displayHidden =
-            presentation ? (NSInteger)presentation.hidden : -1;
-
-        id owner = current.delegate;
-
-        NSString *ownerClass =
-            owner ? NSStringFromClass([owner class]) : @"none";
-
-        NSString *layerClass =
-            NSStringFromClass(current.class);
-
-        NSString *animations =
-            [self animationKeysForLayer:current];
-
-        GN_SOURCE_LOG(
-            "PARENT | stage=%{public}@ | "
-            "depth=%lu | "
-            "owner=%{public}@ | "
-            "layer=%{public}@ | "
-            "hidden=%d/%ld | "
-            "model=%.3f | "
-            "display=%.3f | "
-            "mask=%d | "
-            "clip=%d | "
-            "animations=%{public}@",
-
-            stage,
-            (unsigned long)(i + 1),
-            ownerClass,
-            layerClass,
-            (int)current.hidden,
-            (long)displayHidden,
-            (double)current.opacity,
-            (double)display,
-            (int)(current.mask != nil),
-            (int)current.masksToBounds,
-            animations
-        );
-
-        current = current.superlayer;
-    }
-}
-
-#pragma mark - Child layer inspection
-
-- (void)reportChildrenOfView:(UIView *)view
-                       stage:(NSString *)stage
-{
-    if (!view) {
-        return;
-    }
-
-    NSArray<CALayer *> *children =
-        [view.layer.sublayers copy];
-
-    NSUInteger count =
-        MIN((NSUInteger)12, children.count);
-
-    for (NSUInteger i = 0; i < count; i++) {
-
-        CALayer *layer = children[i];
-
-        CALayer *presentation =
-            (CALayer *)layer.presentationLayer;
-
-        id owner = layer.delegate;
-
-        NSString *ownerClass =
-            owner ? NSStringFromClass([owner class]) : @"none";
-
-        CGFloat display =
-            presentation ? presentation.opacity : -1.0;
-
-        NSInteger displayHidden =
-            presentation ? (NSInteger)presentation.hidden : -1;
-
-        GN_SOURCE_LOG(
-            "CHILD | stage=%{public}@ | "
-            "index=%lu | "
-            "owner=%{public}@ | "
-            "layer=%{public}@ | "
-            "hidden=%d/%ld | "
-            "model=%.3f | "
-            "display=%.3f | "
-            "contents=%d | "
-            "mask=%d | "
-            "children=%lu",
-
-            stage,
-            (unsigned long)i,
-            ownerClass,
-            NSStringFromClass(layer.class),
-            (int)layer.hidden,
-            (long)displayHidden,
-            (double)layer.opacity,
-            (double)display,
-            (int)(layer.contents != nil),
-            (int)(layer.mask != nil),
-            (unsigned long)layer.sublayers.count
+            reason,
+            (unsigned long)self.updateCount,
+            (unsigned long)self.handoffChecks
         );
     }
+
+    self.updateCount = 0;
+    self.handoffChecks = 0;
+
+    self.lastLoggedMorph = -1.0;
 }
 
-#pragma mark - Sampling
+#pragma mark - Visibility override
 
-- (void)sampleStage:(NSString *)stage
-             detail:(BOOL)detail
+- (BOOL)applyVisibilityOverrideForced:(BOOL)forced
 {
-    if (!GN_SOURCE_ICON_ENABLED ||
-        !self.captured) {
+    UIView *image = self.imageView;
+
+    CALayer *layer = image.layer;
+
+    if (!image || !layer) {
+        return NO;
+    }
+
+    CFTimeInterval now = CACurrentMediaTime();
+
+    if (!forced &&
+        self.overrideInstalled &&
+        now - self.lastOverrideTime <
+            GN_PI_REFRESH_INTERVAL &&
+        [layer animationForKey:
+            GNPersistentIconAnimationKey]) {
+
+        return YES;
+    }
+
+    if (!self.overrideInstalled &&
+        [layer animationForKey:
+            GNPersistentIconAnimationKey]) {
+
+        GN_PI_LOG("SKIP | existing override");
+
+        return NO;
+    }
+
+    CABasicAnimation *animation =
+        [CABasicAnimation animationWithKeyPath:@"opacity"];
+
+    animation.fromValue = @1.0;
+    animation.toValue = @1.0;
+
+    animation.duration =
+        GN_PI_OVERRIDE_DURATION;
+
+    animation.removedOnCompletion = YES;
+
+    animation.additive = NO;
+    animation.cumulative = NO;
+
+    animation.timingFunction =
+        [CAMediaTimingFunction
+            functionWithName:kCAMediaTimingFunctionLinear];
+
+    [CATransaction begin];
+
+    @try {
+
+        [CATransaction setDisableActions:YES];
+
+        [layer addAnimation:animation
+                     forKey:GNPersistentIconAnimationKey];
+
+        self.overrideLayer = layer;
+        self.overrideInstalled = YES;
+
+        self.lastOverrideTime = now;
+
+        self.updateCount++;
+
+    } @finally {
+
+        [CATransaction commit];
+    }
+
+    return YES;
+}
+
+#pragma mark - Handoff
+
+- (void)performHandoffCheck
+{
+    if (!self.handoff) {
         return;
     }
 
     @try {
 
-        CFTimeInterval now = CACurrentMediaTime();
+        if (![self validateSource]) {
 
-        UIView *icon = self.iconView;
-        UIView *image = self.imageView;
+            [self resetWithReason:@"HANDOFF SOURCE LOST"];
 
-        GN_SOURCE_LOG(
-            "SAMPLE | stage=%{public}@ | "
-            "sinceCapture=%.3fs | "
-            "iconAlive=%d | "
-            "imageAlive=%d",
-
-            stage,
-            (double)(now - self.captureTime),
-            (int)(icon != nil),
-            (int)(image != nil)
-        );
-
-        [self reportView:icon
-                    role:@"ICON"
-                   stage:stage];
-
-        [self reportView:image
-                    role:@"IMAGE"
-                   stage:stage];
-
-        if (detail) {
-
-            UIView *source = image ?: icon;
-
-            [self reportParentsOfView:source
-                                stage:stage];
-
-            [self reportChildrenOfView:source
-                                 stage:stage];
+            return;
         }
 
-        CFTimeInterval cost =
-            CACurrentMediaTime() - now;
+        CALayer *layer = self.imageView.layer;
 
-        GN_SOURCE_LOG(
-            "SAMPLE END | stage=%{public}@ | "
-            "cost=%.3fms",
+        CFTimeInterval now =
+            CACurrentMediaTime();
 
-            stage,
-            (double)(cost * 1000.0)
-        );
+        CFTimeInterval elapsed =
+            now - self.handoffStartTime;
+
+        self.handoffChecks++;
+
+        CGFloat model = layer.opacity;
+
+        CGFloat display =
+            [self displayOpacityForLayer:layer];
+
+        if (model >= GN_PI_RESTORED_OPACITY) {
+
+            GN_PI_LOG(
+                "SYSTEM RESTORED | "
+                "elapsed=%.3fs | "
+                "model=%.3f | display=%.3f",
+
+                (double)elapsed,
+                (double)model,
+                (double)display
+            );
+
+            [self resetWithReason:@"SYSTEM RESTORED"];
+
+            return;
+        }
+
+        if (elapsed >= GN_PI_HANDOFF_TIMEOUT) {
+
+            GN_PI_LOG(
+                "HANDOFF TIMEOUT | "
+                "elapsed=%.3fs | "
+                "model=%.3f | display=%.3f",
+
+                (double)elapsed,
+                (double)model,
+                (double)display
+            );
+
+            [self resetWithReason:@"HANDOFF TIMEOUT"];
+
+            return;
+        }
+
+        if (model > 0.01) {
+
+            GN_PI_LOG(
+                "SYSTEM CHANGING | model=%.3f",
+                (double)model
+            );
+
+            [self resetWithReason:@"SYSTEM CHANGING"];
+
+            return;
+        }
+
+        if (![self applyVisibilityOverrideForced:NO]) {
+
+            [self resetWithReason:@"HANDOFF APPLY FAILED"];
+
+            return;
+        }
+
+        if (self.handoffChecks == 1 ||
+            self.handoffChecks % 3 == 0) {
+
+            GN_PI_LOG(
+                "HANDOFF | elapsed=%.3fs | "
+                "model=%.3f | display=%.3f | "
+                "checks=%lu",
+
+                (double)elapsed,
+                (double)model,
+                (double)display,
+                (unsigned long)self.handoffChecks
+            );
+        }
+
+        [self scheduleHandoffCheck];
 
     } @catch (NSException *exception) {
 
-        GN_SOURCE_LOG(
-            "EXCEPTION | stage=%{public}@ | "
-            "reason=%{public}@",
-
-            stage,
+        GN_PI_LOG(
+            "HANDOFF EXCEPTION | reason=%{public}@",
             exception.reason
         );
+
+        [self resetWithReason:@"HANDOFF EXCEPTION"];
     }
 }
 
-#pragma mark - Delayed samples
-
-- (void)scheduleSample:(NSString *)stage
-                 delay:(NSTimeInterval)delay
-                detail:(BOOL)detail
+- (void)scheduleHandoffCheck
 {
     NSUInteger generation = self.generation;
 
@@ -515,44 +524,59 @@
     dispatch_after(
         dispatch_time(
             DISPATCH_TIME_NOW,
-            (int64_t)(delay * NSEC_PER_SEC)
+            (int64_t)(
+                GN_PI_HANDOFF_INTERVAL *
+                NSEC_PER_SEC
+            )
         ),
+
         dispatch_get_main_queue(),
+
         ^{
 
             __strong typeof(weakSelf) strongSelf =
                 weakSelf;
 
             if (!strongSelf ||
-                strongSelf.generation != generation ||
-                !strongSelf.captured) {
+                !strongSelf.handoff ||
+                strongSelf.generation != generation) {
                 return;
             }
 
-            [strongSelf sampleStage:stage
-                              detail:detail];
+            [strongSelf performHandoffCheck];
         }
     );
+}
+
+- (void)beginHandoff
+{
+    self.closing = NO;
+    self.handoff = YES;
+
+    self.generation++;
+
+    self.handoffStartTime =
+        CACurrentMediaTime();
+
+    self.handoffChecks = 0;
+
+    GN_PI_LOG(
+        "HANDOFF START | timeout=%.3fs",
+        (double)GN_PI_HANDOFF_TIMEOUT
+    );
+
+    [self performHandoffCheck];
 }
 
 #pragma mark - Public API
 
 - (void)captureIconView:(UIView *)iconView
 {
-    if (!GN_SOURCE_ICON_ENABLED) {
+    [self resetWithReason:@"NEW CAPTURE"];
+
+    if (!GN_PERSISTENT_ICON_ENABLED) {
         return;
     }
-
-    self.generation++;
-
-    self.captured = NO;
-    self.closing = NO;
-
-    self.iconView = nil;
-    self.imageView = nil;
-
-    self.stageIndex = 0;
-    self.visitedCount = 0;
 
     if (!iconView || !iconView.window) {
         return;
@@ -560,194 +584,321 @@
 
     @try {
 
-        self.iconView = iconView;
+        self.visitedCount = 0;
 
-        self.imageView =
+        UIView *image =
             [self findIconImageInView:iconView
                                 depth:0];
 
-        self.captureTime = CACurrentMediaTime();
+        if (!image ||
+            !image.window ||
+            image.hidden ||
+            !image.layer.contents) {
+
+            GN_PI_LOG("CAPTURE FAILED | image unavailable");
+
+            return;
+        }
+
+        CGRect rect =
+            [self screenRectForView:image];
+
+        if (![self isValidRect:rect]) {
+
+            GN_PI_LOG("CAPTURE FAILED | invalid rect");
+
+            return;
+        }
+
+        if (image.layer.opacity < 0.95) {
+
+            GN_PI_LOG(
+                "CAPTURE SKIPPED | opacity=%.3f",
+                (double)image.layer.opacity
+            );
+
+            return;
+        }
+
+        self.iconView = iconView;
+        self.imageView = image;
+
+        self.sourceWindow = iconView.window;
+
+        self.capturedRect = rect;
 
         self.captured = YES;
 
-        NSString *imageClass =
-            self.imageView
-                ? NSStringFromClass(self.imageView.class)
-                : @"NOT FOUND";
-
-        GN_SOURCE_LOG(
-            "CAPTURED | "
-            "icon=%{public}@ | "
+        GN_PI_LOG(
+            "CAPTURED | icon=%{public}@ | "
             "image=%{public}@ | "
-            "visited=%lu",
+            "rect=%{public}@ | "
+            "opacity=%.3f",
 
             NSStringFromClass(iconView.class),
-            imageClass,
-            (unsigned long)self.visitedCount
+            NSStringFromClass(image.class),
+            NSStringFromCGRect(rect),
+            (double)image.layer.opacity
         );
-
-        [self sampleStage:@"CAPTURE"
-                   detail:YES];
-
-        [self scheduleSample:@"OPEN_100MS"
-                       delay:0.100
-                      detail:NO];
-
-        [self scheduleSample:@"OPEN_250MS"
-                       delay:0.250
-                      detail:NO];
 
     } @catch (NSException *exception) {
 
-        self.captured = NO;
-
-        GN_SOURCE_LOG(
-            "CAPTURE EXCEPTION | "
-            "reason=%{public}@",
-
+        GN_PI_LOG(
+            "CAPTURE EXCEPTION | reason=%{public}@",
             exception.reason
         );
+
+        [self resetWithReason:@"CAPTURE EXCEPTION"];
     }
 }
 
 - (void)openingFinished
 {
-    if (!GN_SOURCE_ICON_ENABLED ||
+    if (!GN_PERSISTENT_ICON_ENABLED ||
         !self.captured) {
         return;
     }
 
-    [self sampleStage:@"OPENED"
-               detail:NO];
+    self.opened = YES;
+
+    GN_PI_LOG(
+        "OPENED | alive=%d | model=%.3f",
+
+        (int)(self.imageView != nil),
+        (double)self.imageView.layer.opacity
+    );
 }
 
 - (void)beginClosingWithTargetRect:(CGRect)targetRect
 {
-    if (!GN_SOURCE_ICON_ENABLED ||
-        !self.captured) {
+    if (!GN_PERSISTENT_ICON_ENABLED ||
+        !self.captured ||
+        !self.opened ||
+        self.closing ||
+        self.handoff) {
         return;
     }
 
-    self.generation++;
+    @try {
 
-    self.closing = YES;
+        if (![self rect:self.capturedRect
+            matchesRect:targetRect]) {
 
-    self.closingTime = CACurrentMediaTime();
+            GN_PI_LOG(
+                "SKIP | target mismatch | "
+                "captured=%{public}@ | "
+                "target=%{public}@",
 
-    self.stageIndex = 0;
+                NSStringFromCGRect(self.capturedRect),
+                NSStringFromCGRect(targetRect)
+            );
 
-    self.targetRect = targetRect;
+            return;
+        }
 
-    GN_SOURCE_LOG(
-        "CLOSE START | "
-        "target=%{public}@",
+        self.targetRect = targetRect;
 
-        NSStringFromCGRect(targetRect)
-    );
+        if (![self validateSource]) {
 
-    [self sampleStage:@"CLOSE_START"
-               detail:NO];
+            GN_PI_LOG("SKIP | source validation failed");
+
+            return;
+        }
+
+        CALayer *layer = self.imageView.layer;
+
+        CGFloat model = layer.opacity;
+
+        CGFloat display =
+            [self displayOpacityForLayer:layer];
+
+        if (model > 0.01) {
+
+            GN_PI_LOG(
+                "SKIP | source already visible | "
+                "model=%.3f | display=%.3f",
+
+                (double)model,
+                (double)display
+            );
+
+            return;
+        }
+
+        self.generation++;
+
+        self.closing = YES;
+
+        self.closingStartTime =
+            CACurrentMediaTime();
+
+        self.updateCount = 0;
+        self.handoffChecks = 0;
+
+        self.lastLoggedMorph = -1.0;
+
+        GN_PI_LOG(
+            "START | icon=%{public}@ | "
+            "model=%.3f | display=%.3f | "
+            "target=%{public}@",
+
+            NSStringFromClass(self.iconView.class),
+            (double)model,
+            (double)display,
+            NSStringFromCGRect(targetRect)
+        );
+
+        if (![self applyVisibilityOverrideForced:YES]) {
+
+            [self resetWithReason:@"INITIAL APPLY FAILED"];
+
+            return;
+        }
+
+        GN_PI_LOG(
+            "OVERRIDE INSTALLED | "
+            "requested=1.000 | duration=%.3fs",
+
+            (double)GN_PI_OVERRIDE_DURATION
+        );
+
+    } @catch (NSException *exception) {
+
+        GN_PI_LOG(
+            "START EXCEPTION | reason=%{public}@",
+            exception.reason
+        );
+
+        [self resetWithReason:@"START EXCEPTION"];
+    }
 }
 
 - (void)inspectClosingMorph:(CGFloat)morph
 {
-    if (!GN_SOURCE_ICON_ENABLED ||
-        !self.captured ||
+    if (!GN_PERSISTENT_ICON_ENABLED ||
         !self.closing ||
         !isfinite(morph)) {
         return;
     }
 
-    static const CGFloat thresholds[] = {
-        0.25,
-        0.50,
-        0.75,
-        0.90
-    };
+    @try {
 
-    static NSString * const stages[] = {
-        @"CLOSE_25",
-        @"CLOSE_50",
-        @"CLOSE_75",
-        @"CLOSE_90"
-    };
+        if (![self validateSource]) {
 
-    const NSUInteger count =
-        sizeof(thresholds) / sizeof(thresholds[0]);
+            [self resetWithReason:@"SOURCE LOST"];
 
-    if (self.stageIndex >= count) {
-        return;
+            return;
+        }
+
+        CALayer *layer = self.imageView.layer;
+
+        if (layer.opacity > 0.01) {
+
+            [self resetWithReason:@"SYSTEM TOOK CONTROL"];
+
+            return;
+        }
+
+        if (![self applyVisibilityOverrideForced:NO]) {
+
+            [self resetWithReason:@"APPLY FAILED"];
+
+            return;
+        }
+
+        if (self.lastLoggedMorph < 0.0 ||
+            morph - self.lastLoggedMorph >= 0.20) {
+
+            self.lastLoggedMorph = morph;
+
+            CGFloat display =
+                [self displayOpacityForLayer:layer];
+
+            GN_PI_LOG(
+                "UPDATE | morph=%.1f%% | "
+                "requested=1.000 | "
+                "model=%.3f | display=%.3f | "
+                "overrides=%lu",
+
+                (double)(morph * 100.0),
+                (double)layer.opacity,
+                (double)display,
+                (unsigned long)self.updateCount
+            );
+        }
+
+    } @catch (NSException *exception) {
+
+        GN_PI_LOG(
+            "UPDATE EXCEPTION | reason=%{public}@",
+            exception.reason
+        );
+
+        [self resetWithReason:@"UPDATE EXCEPTION"];
     }
-
-    if (morph < thresholds[self.stageIndex]) {
-        return;
-    }
-
-    NSUInteger selected = self.stageIndex;
-
-    while (selected + 1 < count &&
-           morph >= thresholds[selected + 1]) {
-        selected++;
-    }
-
-    self.stageIndex = selected + 1;
-
-    NSString *stage = stages[selected];
-
-    BOOL detail =
-        selected == 1 ||
-        selected == 3;
-
-    GN_SOURCE_LOG(
-        "MORPH | stage=%{public}@ | "
-        "actual=%.1f%%",
-
-        stage,
-        (double)(morph * 100.0)
-    );
-
-    [self sampleStage:stage
-               detail:detail];
 }
 
 - (void)finishClosingWithReason:(NSString *)reason
 {
-    if (!GN_SOURCE_ICON_ENABLED ||
-        !self.captured ||
+    if (!GN_PERSISTENT_ICON_ENABLED ||
         !self.closing) {
         return;
     }
 
-    self.closing = NO;
+    @try {
 
-    self.generation++;
+        CFTimeInterval duration =
+            CACurrentMediaTime() -
+            self.closingStartTime;
 
-    CFTimeInterval duration =
-        CACurrentMediaTime() - self.closingTime;
+        GN_PI_LOG(
+            "CLOSE FINISHED | "
+            "reason=%{public}@ | "
+            "duration=%.3fs | "
+            "overrides=%lu",
 
-    GN_SOURCE_LOG(
-        "CLOSE FINISHED | "
-        "reason=%{public}@ | "
-        "duration=%.3fs",
+            reason,
+            (double)duration,
+            (unsigned long)self.updateCount
+        );
 
-        reason,
-        (double)duration
-    );
+        if ([reason isEqualToString:@"CLOSED"] &&
+            self.overrideInstalled) {
 
-    [self sampleStage:@"CLOSE_END"
-               detail:NO];
+            [self beginHandoff];
 
-    [self scheduleSample:@"AFTER_100MS"
-                   delay:0.100
-                  detail:NO];
+            return;
+        }
 
-    [self scheduleSample:@"AFTER_300MS"
-                   delay:0.300
-                  detail:YES];
+        if ([reason isEqualToString:@"CANCELLED"] ||
+            [reason isEqualToString:@"REVERSED"]) {
 
-    [self scheduleSample:@"AFTER_600MS"
-                   delay:0.600
-                  detail:NO];
+            self.generation++;
+
+            [self removeOverride];
+
+            self.closing = NO;
+            self.handoff = NO;
+
+            GN_PI_LOG(
+                "CANCELLED | source retained for retry"
+            );
+
+            return;
+        }
+
+        [self resetWithReason:
+            reason ?: @"UNKNOWN"];
+
+    } @catch (NSException *exception) {
+
+        GN_PI_LOG(
+            "FINISH EXCEPTION | reason=%{public}@",
+            exception.reason
+        );
+
+        [self resetWithReason:@"FINISH EXCEPTION"];
+    }
 }
 
 @end

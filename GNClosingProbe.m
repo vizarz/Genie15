@@ -594,7 +594,10 @@
 
 - (void)finishClosingAnimationWithReason:
     (NSString *)reason {
-    [[GNIconTransitionProbe sharedInstance] finish];
+        [[GNSourceIconProbe sharedInstance]
+    finishClosingWithReason:reason];
+
+[[GNIconTransitionProbe sharedInstance] finish];
     BOOL wasActive = self.closingActive;
     if (wasActive) {
 
