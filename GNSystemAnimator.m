@@ -2,7 +2,7 @@
 #import "GNNativeMesh.h"
 #import "GNClosingProbe.h"
 #import "GNSourceIconProbe.h"
-
+#import "GNTimingProbe.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
@@ -486,6 +486,9 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
     }
 
     self.activeContainer = view;
+    [[GNTimingProbe sharedInstance]
+    beginWithContainer:view
+    closing:NO];
 
     self.activeLayer = layer;
 
@@ -562,7 +565,9 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
     CGFloat progress =
         [self progressForRect:rect
                  screenBounds:screenBounds];
-
+[[GNTimingProbe sharedInstance]
+    inspectContainer:self.activeContainer
+    progress:progress];
     // Приложение практически полностью открыто.
 
     if (progress >= 0.995) {
@@ -763,6 +768,8 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
 #pragma mark - Cleanup
 
 - (void)finishWithReason:(NSString *)reason {
+    [[GNTimingProbe sharedInstance]
+    finishWithReason:reason];
     if ([reason isEqualToString:@"OPENED"] &&
         self.activeContainer) {
         [[GNSourceIconProbe sharedInstance]

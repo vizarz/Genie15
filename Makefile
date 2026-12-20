@@ -17,7 +17,9 @@ Genie15_FILES = Tweak.xm \
     GNSystemAnimator.m \
     GNClosingProbe.m \
     GNIconTransitionProbe.m \
-    GNSourceIconProbe.m
+    GNSourceIconProbe.m \
+    GNContentRetention.m \
+    GNTimingProbe.m
 
 Genie15_CFLAGS = -fobjc-arc
 

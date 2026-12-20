@@ -3,6 +3,8 @@
 #import "GNGenieAnimator.h"
 #import "GNIconTransitionProbe.h"
 #import "GNSourceIconProbe.h"
+#import "GNContentRetention.h"
+#import "GNTimingProbe.h"
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -592,12 +594,17 @@
     self.openingScreenBounds = CGRectZero;
 }
 
-- (void)finishClosingAnimationWithReason:
-    (NSString *)reason {
-        [[GNSourceIconProbe sharedInstance]
-    finishClosingWithReason:reason];
+- (void)finishClosingAnimationWithReason:(NSString *)reason {
+    if (self.closingActive) {
+        [[GNTimingProbe sharedInstance]
+            finishWithReason:reason];
+    }
 
-[[GNIconTransitionProbe sharedInstance] finish];
+    [[GNContentRetention sharedInstance]
+        finishWithReason:reason];
+    [[GNSourceIconProbe sharedInstance]
+        finishClosingWithReason:reason];
+    [[GNIconTransitionProbe sharedInstance] finish];
     BOOL wasActive = self.closingActive;
     if (wasActive) {
 
@@ -728,6 +735,12 @@
         targetRect:self.targetRect];    
     [[GNSourceIconProbe sharedInstance]
         beginClosingWithTargetRect:self.targetRect];
+    [[GNContentRetention sharedInstance]
+    beginWithContainer:view
+    targetRect:self.targetRect];
+    [[GNTimingProbe sharedInstance]
+    beginWithContainer:view
+    closing:YES];
     os_log(
         OS_LOG_DEFAULT,
         "[Genie15] CLOSE GENIE START | class=%{public}@ | P=%.1f%% | morph=%.1f%% | target=%{public}@",
@@ -873,6 +886,13 @@
         progress:progress];    
     [[GNSourceIconProbe sharedInstance]
         inspectClosingMorph:morph];
+    [[GNContentRetention sharedInstance]
+    updateWithContainer:view
+    morph:morph
+    progress:progress];
+    [[GNTimingProbe sharedInstance]
+    inspectContainer:view
+    progress:progress];
     if (self.closingMeshUpdates == 1 ||
         self.closingMeshUpdates % 5 == 0) {
 
@@ -1375,6 +1395,8 @@
 
 #pragma mark - Stop
 - (void)stop {
+    [[GNContentRetention sharedInstance]
+    finishWithReason:@"STOPPED"];
     [[GNIconTransitionProbe sharedInstance] finish];
     [[GNSourceIconProbe sharedInstance]
         finishClosingWithReason:@"STOPPED"];
