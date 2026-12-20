@@ -9,7 +9,7 @@
 #import "GNNativeMesh.h"
 #import "GNSystemAnimator.h"
 
-#define GN_VERSION "0.3.0~dev3"
+#define GN_VERSION "0.3.0~dev4"
 
 #define GN_MAX_TAP_DURATION 0.45
 #define GN_MAX_TAP_MOVEMENT 14.0

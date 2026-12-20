@@ -1,6 +1,6 @@
 Package: com.genie15.tweak
 Name: Genie15
-Version: 0.3.0~dev3
+Version: 0.3.0~dev4
 Architecture: iphoneos-arm64
 Description: Genie-style application transitions for iOS 15.
 Maintainer: Genie15

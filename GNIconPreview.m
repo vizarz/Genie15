@@ -3,6 +3,7 @@
 #import "GNMeshAnimator.h"
 #import "GNNativeMesh.h"
 #import "GNSystemAnimator.h"
+#import "GNSourceIconProbe.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <os/log.h>
@@ -723,7 +724,8 @@
         NSStringFromClass([icon class]),
         NSStringFromCGRect(targetRect)
     );
-
+[[GNSourceIconProbe sharedInstance]
+    captureIconView:icon];
     [[GNSystemAnimator sharedInstance]
         armWithTargetRect:targetRect
         fromView:host

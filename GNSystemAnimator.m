@@ -1,6 +1,7 @@
 #import "GNSystemAnimator.h"
 #import "GNNativeMesh.h"
 #import "GNClosingProbe.h"
+#import "GNSourceIconProbe.h"
 
 
 #import <QuartzCore/QuartzCore.h>
@@ -764,6 +765,8 @@ static inline CGFloat GNSystemClamp(CGFloat value) {
 - (void)finishWithReason:(NSString *)reason {
     if ([reason isEqualToString:@"OPENED"] &&
         self.activeContainer) {
+        [[GNSourceIconProbe sharedInstance]
+    openingFinished];
 
         [[GNClosingProbe sharedInstance]
             startAfterOpeningContainer:self.activeContainer

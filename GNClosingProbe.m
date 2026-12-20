@@ -2,6 +2,7 @@
 #import "GNNativeMesh.h"
 #import "GNGenieAnimator.h"
 #import "GNIconTransitionProbe.h"
+#import "GNSourceIconProbe.h"
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -722,7 +723,8 @@
     [[GNIconTransitionProbe sharedInstance]
         beginWithContainer:view
         targetRect:self.targetRect];    
-
+    [[GNSourceIconProbe sharedInstance]
+        beginClosingWithTargetRect:self.targetRect];
     os_log(
         OS_LOG_DEFAULT,
         "[Genie15] CLOSE GENIE START | class=%{public}@ | P=%.1f%% | morph=%.1f%% | target=%{public}@",
@@ -861,11 +863,13 @@
     self.closingLastMovementTime = now;
 
     self.closingMeshUpdates++;
+    
     [[GNIconTransitionProbe sharedInstance]
         inspectContainer:view
         morph:morph
         progress:progress];    
-
+    [[GNSourceIconProbe sharedInstance]
+        inspectClosingMorph:morph];
     if (self.closingMeshUpdates == 1 ||
         self.closingMeshUpdates % 5 == 0) {
 
@@ -1369,6 +1373,8 @@
 #pragma mark - Stop
 - (void)stop {
     [[GNIconTransitionProbe sharedInstance] finish];
+    [[GNSourceIconProbe sharedInstance]
+        finishClosingWithReason:@"STOPPED"];
     BOOL wasRunning = self.running;
 
     CFTimeInterval duration = 0.0;
