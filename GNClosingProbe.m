@@ -1,6 +1,7 @@
 #import "GNClosingProbe.h"
 #import "GNNativeMesh.h"
 #import "GNGenieAnimator.h"
+#import "GNIconTransitionProbe.h"
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -592,7 +593,7 @@
 
 - (void)finishClosingAnimationWithReason:
     (NSString *)reason {
-
+    [[GNIconTransitionProbe sharedInstance] finish];
     BOOL wasActive = self.closingActive;
     if (wasActive) {
 
@@ -718,6 +719,9 @@
     self.closingMeshUpdates = 0;
 
     self.lastAppliedMorph = -1.0;
+    [[GNIconTransitionProbe sharedInstance]
+        beginWithContainer:view
+        targetRect:self.targetRect];    
 
     os_log(
         OS_LOG_DEFAULT,
@@ -857,6 +861,10 @@
     self.closingLastMovementTime = now;
 
     self.closingMeshUpdates++;
+    [[GNIconTransitionProbe sharedInstance]
+        inspectContainer:view
+        morph:morph
+        progress:progress];    
 
     if (self.closingMeshUpdates == 1 ||
         self.closingMeshUpdates % 5 == 0) {
@@ -1360,7 +1368,7 @@
 
 #pragma mark - Stop
 - (void)stop {
-
+    [[GNIconTransitionProbe sharedInstance] finish];
     BOOL wasRunning = self.running;
 
     CFTimeInterval duration = 0.0;

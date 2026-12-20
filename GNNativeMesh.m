@@ -1179,6 +1179,9 @@ static GNNativeMesh *GNActiveDemo = nil;
     BOOL macStyle =
         style == GNAnimationStyleMacOS;
 
+    BOOL enhancedClosing =
+        closing && GN_ENHANCED_CLOSING;
+
     // В первом системном тесте используем
     // умеренную интенсивность деформации.
 
