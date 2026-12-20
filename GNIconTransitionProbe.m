@@ -5,20 +5,35 @@
 #import <os/log.h>
 #import <math.h>
 
-#define GN_ICON_PROBE_MAX_ANCESTORS 6
-#define GN_ICON_PROBE_MAX_DEPTH 8
+#pragma mark - Configuration
 
-#define GN_ICON_PROBE_MAX_REPORTS 42
-#define GN_ICON_PROBE_MAX_VISITED 220
+#define GN_DELAYED_ICON_ENABLED 1
 
-#define GN_ICON_PROBE_STAGE_A 0.08
-#define GN_ICON_PROBE_STAGE_B 0.45
-#define GN_ICON_PROBE_STAGE_C 0.82
+#define GN_ICON_FADE_START 0.50
+#define GN_ICON_FADE_END 0.80
+
+#define GN_ICON_OVERRIDE_DURATION 0.085
+
+#define GN_ICON_MAX_SEARCH_DEPTH 8
+#define GN_ICON_MAX_SEARCH_LAYERS 96
+
+#define GN_ICON_MAX_GEOMETRY_ERROR 12.0
+
+static NSString * const GNIconAnimationKey =
+    @"com.genie15.transition.iconOpacity";
+
+#pragma mark - Interface
 
 @interface GNIconTransitionProbe ()
 
 @property (nonatomic, weak)
     UIView *container;
+
+@property (nonatomic, weak)
+    CALayer *overlayLayer;
+
+@property (nonatomic, weak)
+    CALayer *accessoryLayer;
 
 @property (nonatomic, assign)
     CGRect targetRect;
@@ -27,25 +42,25 @@
     BOOL running;
 
 @property (nonatomic, assign)
-    NSUInteger currentStage;
+    BOOL overlayIdentified;
 
 @property (nonatomic, assign)
-    NSUInteger nextIdentifier;
+    BOOL overrideInstalled;
 
 @property (nonatomic, assign)
-    NSUInteger reportCount;
+    BOOL completed;
+
+@property (nonatomic, assign)
+    NSUInteger searchAttempts;
+
+@property (nonatomic, assign)
+    NSUInteger updateCount;
 
 @property (nonatomic, assign)
     NSUInteger visitedCount;
 
-@property (nonatomic, strong)
-    NSMapTable<CALayer *, NSNumber *> *identifiers;
-
-@property (nonatomic, strong)
-    NSHashTable<CALayer *> *visitedLayers;
-
 @property (nonatomic, assign)
-    CGRect activeRect;
+    CGFloat lastOpacity;
 
 @property (nonatomic, assign)
     CFTimeInterval startTime;
@@ -71,91 +86,78 @@
     return instance;
 }
 
-- (instancetype)init {
+#pragma mark - Math
 
-    self = [super init];
+- (CGFloat)clamp:(CGFloat)value {
 
-    if (self) {
-
-        _identifiers =
-            [NSMapTable weakToStrongObjectsMapTable];
-
-        _visitedLayers =
-            [NSHashTable weakObjectsHashTable];
-
-        _nextIdentifier = 1;
-    }
-
-    return self;
+    return MAX(0.0, MIN(1.0, value));
 }
 
-#pragma mark - Layer identification
+- (CGFloat)smooth:(CGFloat)value {
 
-- (NSUInteger)identifierForLayer:(CALayer *)layer {
+    CGFloat t = [self clamp:value];
 
-    if (!layer) {
-        return 0;
-    }
-
-    NSNumber *identifier =
-        [self.identifiers objectForKey:layer];
-
-    if (!identifier) {
-
-        identifier = @(self.nextIdentifier++);
-
-        [self.identifiers setObject:identifier
-                             forKey:layer];
-    }
-
-    return identifier.unsignedIntegerValue;
+    return t * t * (3.0 - 2.0 * t);
 }
 
-- (NSString *)ownerClassForLayer:(CALayer *)layer {
+- (CGFloat)opacityForMorph:(CGFloat)morph {
 
-    id owner = layer.delegate;
+    CGFloat range =
+        GN_ICON_FADE_END -
+        GN_ICON_FADE_START;
 
-    if (!owner) {
-        return @"-";
+    if (range <= 0.001) {
+        return 1.0;
     }
 
-    return NSStringFromClass([owner class]);
+    CGFloat t =
+        (morph - GN_ICON_FADE_START) /
+        range;
+
+    return [self smooth:t];
 }
 
-- (BOOL)isInterestingClass:(NSString *)name {
+#pragma mark - Layer utilities
 
-    if (!name.length) {
+- (BOOL)layer:(CALayer *)layer
+    hasOwnerClass:(NSString *)className {
+
+    if (!layer || !className.length) {
         return NO;
     }
 
-    static NSArray<NSString *> *keywords;
+    Class targetClass =
+        NSClassFromString(className);
 
-    static dispatch_once_t onceToken;
+    id owner = layer.delegate;
 
-    dispatch_once(&onceToken, ^{
+    if (!targetClass || !owner) {
+        return NO;
+    }
 
-        keywords = @[
-            @"Icon",
-            @"Zoom",
-            @"Snapshot",
-            @"Clip",
-            @"Transition",
-            @"Crossfade",
-            @"Switcher",
-            @"Mask",
-            @"Portal",
-            @"Replicant"
-        ];
-    });
+    return [owner isKindOfClass:targetClass];
+}
 
-    for (NSString *keyword in keywords) {
+- (BOOL)layer:(CALayer *)layer
+    isDescendantOfLayer:(CALayer *)ancestor {
 
-        if ([name rangeOfString:keyword
-                       options:NSCaseInsensitiveSearch]
-            .location != NSNotFound) {
+    if (!layer || !ancestor) {
+        return NO;
+    }
 
+    CALayer *current = layer;
+
+    NSUInteger depth = 0;
+
+    while (current && depth < 64) {
+
+        if (current == ancestor) {
             return YES;
         }
+
+        current = current.superlayer;
+
+        depth++;
     }
 
     return NO;
@@ -211,9 +213,9 @@
         [presentation convertRect:presentation.bounds
                           toLayer:windowPresentation];
 
-    if (CGRectIsNull(windowRect) ||
-        CGRectIsInfinite(windowRect) ||
-        CGRectIsEmpty(windowRect)) {
+    if (CGRectIsEmpty(windowRect) ||
+        CGRectIsNull(windowRect) ||
+        CGRectIsInfinite(windowRect)) {
 
         return NO;
     }
@@ -231,9 +233,9 @@
         return NO;
     }
 
-    if (CGRectIsNull(screenRect) ||
-        CGRectIsInfinite(screenRect) ||
-        CGRectIsEmpty(screenRect)) {
+    if (CGRectIsEmpty(screenRect) ||
+        CGRectIsNull(screenRect) ||
+        CGRectIsInfinite(screenRect)) {
 
         return NO;
     }
@@ -243,173 +245,54 @@
     return YES;
 }
 
-#pragma mark - Candidate filtering
+- (CGFloat)geometryErrorBetween:(CGRect)first
+                           and:(CGRect)second {
 
-- (BOOL)rectIsRelevant:(CGRect)rect {
+    CGFloat dx =
+        fabs(CGRectGetMidX(first) -
+             CGRectGetMidX(second));
 
-    if (CGRectIsEmpty(rect)) {
-        return NO;
-    }
+    CGFloat dy =
+        fabs(CGRectGetMidY(first) -
+             CGRectGetMidY(second));
 
-    CGRect activeArea =
-        CGRectInset(self.activeRect, -35.0, -35.0);
+    CGFloat dw =
+        fabs(CGRectGetWidth(first) -
+             CGRectGetWidth(second));
 
-    CGRect targetArea =
-        CGRectInset(self.targetRect, -35.0, -35.0);
+    CGFloat dh =
+        fabs(CGRectGetHeight(first) -
+             CGRectGetHeight(second));
 
-    return CGRectIntersectsRect(rect, activeArea) ||
-           CGRectIntersectsRect(rect, targetArea);
-}
-
-#pragma mark - Reporting
-
-- (void)reportLayer:(CALayer *)layer
-              stage:(NSString *)stage
-               role:(NSString *)role
-             window:(UIWindow *)window
-              force:(BOOL)force {
-
-    if (!layer ||
-        self.reportCount >= GN_ICON_PROBE_MAX_REPORTS) {
-
-        return;
-    }
-
-    NSString *owner =
-        [self ownerClassForLayer:layer];
-
-    NSString *layerClass =
-        NSStringFromClass(layer.class);
-
-    CGRect rect = CGRectZero;
-
-    BOOL hasRect =
-        [self getScreenRect:&rect
-                   forLayer:layer
-                     window:window];
-
-    CALayer *presentation =
-        (CALayer *)layer.presentationLayer;
-
-    BOOL hasContents = layer.contents != nil;
-
-    BOOL interesting =
-        [self isInterestingClass:owner] ||
-        [self isInterestingClass:layerClass];
-
-    CGFloat presentationOpacity =
-        presentation
-            ? presentation.opacity
-            : -1.0;
-
-    BOOL opacityDifferent =
-        presentation &&
-        fabs(layer.opacity -
-             presentationOpacity) > 0.015;
-
-    BOOL partialOpacity =
-        presentation &&
-        presentationOpacity > 0.01 &&
-        presentationOpacity < 0.99;
-
-    BOOL relevant =
-        hasRect && [self rectIsRelevant:rect];
-
-    if (!force) {
-
-        if (!relevant) {
-            return;
-        }
-
-        if (!interesting &&
-            !hasContents &&
-            !opacityDifferent &&
-            !partialOpacity &&
-            !layer.masksToBounds &&
-            !layer.mask) {
-
-            return;
-        }
-    }
-
-    NSUInteger identifier =
-        [self identifierForLayer:layer];
-
-    NSUInteger parentIdentifier =
-        [self identifierForLayer:layer.superlayer];
-
-    CGFloat radius =
-        presentation
-            ? presentation.cornerRadius
-            : layer.cornerRadius;
-
-    NSInteger presentationHidden =
-        presentation
-            ? (NSInteger)presentation.hidden
-            : -1;
-
-    self.reportCount++;
-
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] ICONPROBE %{public}@ | #%lu parent=#%lu | %{public}@ | owner=%{public}@ | layer=%{public}@ | opacity=%.3f display=%.3f | hidden=%d/%ld | contents=%d | clip=%d mask=%d | radius=%.1f | x=%.1f y=%.1f w=%.1f h=%.1f",
-        stage,
-        (unsigned long)identifier,
-        (unsigned long)parentIdentifier,
-        role,
-        owner,
-        layerClass,
-        (double)layer.opacity,
-        (double)presentationOpacity,
-        (int)layer.hidden,
-        (long)presentationHidden,
-        (int)hasContents,
-        (int)layer.masksToBounds,
-        (int)(layer.mask != nil),
-        (double)radius,
-        (double)CGRectGetMinX(rect),
-        (double)CGRectGetMinY(rect),
-        (double)CGRectGetWidth(rect),
-        (double)CGRectGetHeight(rect)
+    return MAX(
+        MAX(dx, dy),
+        MAX(dw, dh)
     );
 }
 
-#pragma mark - Layer traversal
+#pragma mark - Overlay search
 
-- (void)scanLayer:(CALayer *)layer
-             depth:(NSUInteger)depth
-          maxDepth:(NSUInteger)maxDepth
-              role:(NSString *)role
-             stage:(NSString *)stage
-            window:(UIWindow *)window
-        forceRoot:(BOOL)forceRoot {
+- (void)collectOverlayLayers:(CALayer *)layer
+                       depth:(NSUInteger)depth
+                     results:
+    (NSMutableArray<CALayer *> *)results {
 
     if (!layer ||
-        depth > maxDepth ||
-        self.reportCount >= GN_ICON_PROBE_MAX_REPORTS ||
-        self.visitedCount >= GN_ICON_PROBE_MAX_VISITED) {
+        depth > GN_ICON_MAX_SEARCH_DEPTH ||
+        self.visitedCount >=
+            GN_ICON_MAX_SEARCH_LAYERS) {
 
         return;
     }
-
-    if ([self.visitedLayers containsObject:layer]) {
-        return;
-    }
-
-    [self.visitedLayers addObject:layer];
 
     self.visitedCount++;
 
-    BOOL force =
-        forceRoot && depth == 0;
+    if ([self layer:layer
+              hasOwnerClass:
+                @"SBFluidSwitcherIconOverlayView"]) {
 
-    [self reportLayer:layer
-                stage:stage
-                 role:role
-               window:window
-                force:force];
+        [results addObject:layer];
 
-    if (depth >= maxDepth) {
         return;
     }
 
@@ -419,247 +302,375 @@
     for (CALayer *child in children) {
 
         if (self.visitedCount >=
-            GN_ICON_PROBE_MAX_VISITED) {
+            GN_ICON_MAX_SEARCH_LAYERS) {
 
             break;
         }
 
-        if (self.reportCount >=
-            GN_ICON_PROBE_MAX_REPORTS) {
-
-            break;
-        }
-
-        [self scanLayer:child
-                  depth:depth + 1
-               maxDepth:maxDepth
-                   role:role
-                  stage:stage
-                 window:window
-              forceRoot:NO];
+        [self collectOverlayLayers:child
+                             depth:depth + 1
+                           results:results];
     }
 }
 
-#pragma mark - Capture
+- (BOOL)findOverlayForContainer:(UIView *)container {
 
-- (void)captureStage:(NSString *)stage
-                morph:(CGFloat)morph
-             progress:(CGFloat)progress {
+    if (!container || !container.window) {
+        return NO;
+    }
 
-    UIView *container = self.container;
+    CALayer *containerLayer =
+        container.layer;
+
+    CALayer *contentLayer =
+        containerLayer.superlayer;
+
+    if (!contentLayer) {
+        return NO;
+    }
+
+    if (![self layer:contentLayer
+               hasOwnerClass:
+                @"SBFluidSwitcherContentView"]) {
+
+        return NO;
+    }
 
     UIWindow *window = container.window;
 
-    if (!container || !window) {
-        return;
+    CGRect containerRect = CGRectZero;
+
+    if (![self getScreenRect:&containerRect
+                    forLayer:containerLayer
+                      window:window]) {
+
+        return NO;
     }
 
-    CALayer *rootLayer = container.layer;
-
-    if (!rootLayer) {
-        return;
-    }
-
-    self.reportCount = 0;
+    NSArray<CALayer *> *siblings =
+        [contentLayer.sublayers copy];
 
     self.visitedCount = 0;
 
-    [self.visitedLayers removeAllObjects];
+    CALayer *matchedOverlay = nil;
 
-    CGRect currentRect = CGRectZero;
+    CALayer *matchedAccessory = nil;
 
-    BOOL available =
-        [self getScreenRect:&currentRect
-                   forLayer:rootLayer
-                     window:window];
+    CGFloat matchedError = CGFLOAT_MAX;
 
-    if (!available) {
+    NSUInteger matches = 0;
 
-        os_log(
-            OS_LOG_DEFAULT,
-            "[Genie15] ICONPROBE %{public}@ | geometry unavailable",
-            stage
-        );
+    NSUInteger accessoryCount = 0;
 
+    NSUInteger overlayCount = 0;
+
+    for (CALayer *sibling in siblings) {
+
+        if (sibling == containerLayer) {
+            continue;
+        }
+
+        if (![self layer:sibling
+                   hasOwnerClass:
+                    @"SBFluidSwitcherSpaceOverlayAccessoryView"]) {
+
+            continue;
+        }
+
+        if (sibling.hidden) {
+            continue;
+        }
+
+        accessoryCount++;
+
+        CGRect accessoryRect = CGRectZero;
+
+        if (![self getScreenRect:&accessoryRect
+                        forLayer:sibling
+                          window:window]) {
+
+            continue;
+        }
+
+        CGFloat accessoryError =
+            [self geometryErrorBetween:containerRect
+                                   and:accessoryRect];
+
+        if (accessoryError >
+            GN_ICON_MAX_GEOMETRY_ERROR) {
+
+            continue;
+        }
+
+        NSMutableArray<CALayer *> *candidates =
+            [NSMutableArray array];
+
+        [self collectOverlayLayers:sibling
+                             depth:0
+                           results:candidates];
+
+        overlayCount += candidates.count;
+
+        for (CALayer *candidate in candidates) {
+
+            if (candidate.hidden) {
+                continue;
+            }
+
+            if ([self layer:candidate
+                  isDescendantOfLayer:containerLayer]) {
+
+                continue;
+            }
+
+            CGRect candidateRect = CGRectZero;
+
+            if (![self getScreenRect:&candidateRect
+                            forLayer:candidate
+                              window:window]) {
+
+                continue;
+            }
+
+            CGFloat error =
+                [self geometryErrorBetween:containerRect
+                                       and:candidateRect];
+
+            if (error >
+                GN_ICON_MAX_GEOMETRY_ERROR) {
+
+                continue;
+            }
+
+            matches++;
+
+            matchedOverlay = candidate;
+
+            matchedAccessory = sibling;
+
+            matchedError = error;
+        }
+    }
+
+    // If the hierarchy is ambiguous, do nothing.
+
+    if (matches != 1 ||
+        !matchedOverlay ||
+        !matchedAccessory ||
+        self.visitedCount >=
+            GN_ICON_MAX_SEARCH_LAYERS) {
+
+        if (self.searchAttempts == 1 ||
+            self.searchAttempts == 4) {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] ICONDELAY search | accessories=%lu | overlays=%lu | matches=%lu | visited=%lu",
+                (unsigned long)accessoryCount,
+                (unsigned long)overlayCount,
+                (unsigned long)matches,
+                (unsigned long)self.visitedCount
+            );
+        }
+
+        return NO;
+    }
+
+    // Do not override an existing animation
+    // using our own dedicated key.
+
+    if ([matchedOverlay
+            animationForKey:GNIconAnimationKey]) {
+
+        return NO;
+    }
+
+    self.overlayLayer = matchedOverlay;
+
+    self.accessoryLayer = matchedAccessory;
+
+    self.overlayIdentified = YES;
+
+    CALayer *presentation =
+        (CALayer *)matchedOverlay.presentationLayer;
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] ICONDELAY FOUND | owner=%{public}@ | error=%.2f | opacity=%.3f | display=%.3f | visited=%lu",
+        NSStringFromClass(
+            [matchedOverlay.delegate class]
+        ),
+        (double)matchedError,
+        (double)matchedOverlay.opacity,
+        presentation
+            ? (double)presentation.opacity
+            : -1.0,
+        (unsigned long)self.visitedCount
+    );
+
+    return YES;
+}
+
+#pragma mark - Validation
+
+- (BOOL)validateOverlay {
+
+    UIView *container = self.container;
+
+    CALayer *overlay = self.overlayLayer;
+
+    CALayer *accessory = self.accessoryLayer;
+
+    if (!container ||
+        !container.window ||
+        !overlay ||
+        !accessory ||
+        overlay.hidden ||
+        accessory.hidden) {
+
+        return NO;
+    }
+
+    if (accessory.superlayer !=
+        container.layer.superlayer) {
+
+        return NO;
+    }
+
+    if (![self layer:overlay
+              isDescendantOfLayer:accessory]) {
+
+        return NO;
+    }
+
+    CGRect containerRect = CGRectZero;
+
+    CGRect overlayRect = CGRectZero;
+
+    if (![self getScreenRect:&containerRect
+                    forLayer:container.layer
+                      window:container.window]) {
+
+        return NO;
+    }
+
+    if (![self getScreenRect:&overlayRect
+                    forLayer:overlay
+                      window:container.window]) {
+
+        return NO;
+    }
+
+    CGFloat error =
+        [self geometryErrorBetween:containerRect
+                               and:overlayRect];
+
+    return error <= GN_ICON_MAX_GEOMETRY_ERROR;
+}
+
+#pragma mark - Temporary opacity override
+
+- (void)removeOpacityOverride {
+
+    CALayer *layer = self.overlayLayer;
+
+    if (!self.overrideInstalled) {
         return;
     }
 
-    self.activeRect = currentRect;
+    self.overrideInstalled = NO;
 
-    CFTimeInterval captureStart =
-        CACurrentMediaTime();
+    @try {
 
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] ICONPROBE %{public}@ BEGIN | morph=%.1f%% | P=%.1f%% | active=%{public}@ | target=%{public}@",
-        stage,
-        (double)(morph * 100.0),
-        (double)(progress * 100.0),
-        NSStringFromCGRect(currentRect),
-        NSStringFromCGRect(self.targetRect)
-    );
+        if (layer) {
 
-    // Report the active container and its ancestors first.
-
-    CALayer *ancestor = rootLayer;
-
-    NSUInteger level = 0;
-
-    while (ancestor &&
-           level <= GN_ICON_PROBE_MAX_ANCESTORS) {
-
-        NSString *role =
-            level == 0
-                ? @"ACTIVE"
-                : @"ANCESTOR";
-
-        [self reportLayer:ancestor
-                    stage:stage
-                     role:role
-                   window:window
-                    force:YES];
-
-        [self.visitedLayers addObject:ancestor];
-
-        self.visitedCount++;
-
-        if (ancestor == window.layer) {
-            break;
+            [layer removeAnimationForKey:
+                GNIconAnimationKey];
         }
 
-        ancestor = ancestor.superlayer;
+    } @catch (NSException *exception) {
 
-        level++;
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] ICONDELAY restore exception: %{public}@",
+            exception.reason
+        );
+    }
+}
+
+- (void)applyOpacity:(CGFloat)opacity
+               morph:(CGFloat)morph {
+
+    CALayer *layer = self.overlayLayer;
+
+    if (!layer) {
+        return;
     }
 
-    // Inspect nearby siblings before longer subtree scans.
+    opacity = [self clamp:opacity];
 
-    CALayer *branch = rootLayer;
+    // Never permanently modify the model opacity.
 
-    for (NSUInteger index = 0;
-         index < GN_ICON_PROBE_MAX_ANCESTORS;
-         index++) {
+    CABasicAnimation *animation =
+        [CABasicAnimation
+            animationWithKeyPath:@"opacity"];
 
-        CALayer *parent = branch.superlayer;
+    animation.fromValue = @(opacity);
 
-        if (!parent) {
-            break;
-        }
+    animation.toValue = @(opacity);
 
-        NSArray<CALayer *> *siblings =
-            [parent.sublayers copy];
+    animation.duration =
+        GN_ICON_OVERRIDE_DURATION;
 
-        for (CALayer *sibling in siblings) {
+    animation.removedOnCompletion = YES;
 
-            if (sibling == branch) {
-                continue;
-            }
+    animation.additive = NO;
 
-            if (self.visitedCount >=
-                GN_ICON_PROBE_MAX_VISITED ||
-                self.reportCount >=
-                GN_ICON_PROBE_MAX_REPORTS) {
+    animation.cumulative = NO;
 
-                break;
-            }
+    animation.timingFunction =
+        [CAMediaTimingFunction
+            functionWithName:
+                kCAMediaTimingFunctionLinear];
 
-            [self reportLayer:sibling
-                        stage:stage
-                         role:@"SIBLING"
-                       window:window
-                        force:NO];
+    [CATransaction begin];
 
-            self.visitedCount++;
-        }
+    @try {
 
-        if (parent == window.layer) {
-            break;
-        }
+        [CATransaction setDisableActions:YES];
 
-        branch = parent;
+        [layer addAnimation:animation
+                     forKey:GNIconAnimationKey];
+
+        self.overrideInstalled = YES;
+
+    } @finally {
+
+        [CATransaction commit];
     }
 
-    // Inspect application contents.
+    self.lastOpacity = opacity;
 
-    NSArray<CALayer *> *children =
-        [rootLayer.sublayers copy];
+    self.updateCount++;
 
-    for (CALayer *child in children) {
+    if (self.updateCount == 1 ||
+        self.updateCount % 4 == 0) {
 
-        [self scanLayer:child
-                  depth:0
-               maxDepth:GN_ICON_PROBE_MAX_DEPTH
-                   role:@"CONTENT"
-                  stage:stage
-                 window:window
-              forceRoot:YES];
+        CALayer *presentation =
+            (CALayer *)layer.presentationLayer;
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] ICONDELAY UPDATE | morph=%.1f%% | requested=%.3f | display=%.3f | model=%.3f | updates=%lu",
+            (double)(morph * 100.0),
+            (double)opacity,
+            presentation
+                ? (double)presentation.opacity
+                : -1.0,
+            (double)layer.opacity,
+            (unsigned long)self.updateCount
+        );
     }
-
-    // Inspect nearby sibling descendants.
-
-    branch = rootLayer;
-
-    for (NSUInteger index = 0;
-         index < GN_ICON_PROBE_MAX_ANCESTORS;
-         index++) {
-
-        CALayer *parent = branch.superlayer;
-
-        if (!parent) {
-            break;
-        }
-
-        NSArray<CALayer *> *siblings =
-            [parent.sublayers copy];
-
-        for (CALayer *sibling in siblings) {
-
-            if (sibling == branch) {
-                continue;
-            }
-
-            if (self.visitedCount >=
-                GN_ICON_PROBE_MAX_VISITED ||
-                self.reportCount >=
-                GN_ICON_PROBE_MAX_REPORTS) {
-
-                break;
-            }
-
-            NSArray<CALayer *> *descendants =
-                [sibling.sublayers copy];
-
-            for (CALayer *child in descendants) {
-
-                [self scanLayer:child
-                          depth:0
-                       maxDepth:3
-                           role:@"NEARBY"
-                          stage:stage
-                         window:window
-                      forceRoot:NO];
-            }
-        }
-
-        if (parent == window.layer) {
-            break;
-        }
-
-        branch = parent;
-    }
-
-    double cost =
-        (CACurrentMediaTime() - captureStart)
-        * 1000.0;
-
-    os_log(
-        OS_LOG_DEFAULT,
-        "[Genie15] ICONPROBE %{public}@ END | reports=%lu | visited=%lu | cost=%.2fms",
-        stage,
-        (unsigned long)self.reportCount,
-        (unsigned long)self.visitedCount,
-        cost
-    );
 }
 
 #pragma mark - Public API
@@ -669,10 +680,36 @@
 
     [self finish];
 
+    if (!GN_DELAYED_ICON_ENABLED) {
+        return;
+    }
+
     if (!container ||
         !container.window ||
         CGRectIsEmpty(targetRect) ||
         CGRectIsNull(targetRect)) {
+
+        return;
+    }
+
+    Class overlayClass =
+        NSClassFromString(
+            @"SBFluidSwitcherIconOverlayView"
+        );
+
+    Class accessoryClass =
+        NSClassFromString(
+            @"SBFluidSwitcherSpaceOverlayAccessoryView"
+        );
+
+    if (!overlayClass || !accessoryClass) {
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] ICONDELAY unavailable | overlay=%d | accessory=%d",
+            (int)(overlayClass != Nil),
+            (int)(accessoryClass != Nil)
+        );
 
         return;
     }
@@ -683,21 +720,26 @@
 
     self.running = YES;
 
-    self.currentStage = 0;
+    self.completed = NO;
 
-    self.nextIdentifier = 1;
+    self.overlayIdentified = NO;
+
+    self.overrideInstalled = NO;
+
+    self.searchAttempts = 0;
+
+    self.updateCount = 0;
+
+    self.lastOpacity = -1.0;
 
     self.startTime = CACurrentMediaTime();
 
-    [self.identifiers removeAllObjects];
-
-    [self.visitedLayers removeAllObjects];
-
     os_log(
         OS_LOG_DEFAULT,
-        "[Genie15] ICONPROBE START | container=%{public}@ | window=%{public}@",
-        NSStringFromClass(container.class),
-        NSStringFromClass(container.window.class)
+        "[Genie15] ICONDELAY START | fade=%.0f%%-%.0f%% | target=%{public}@",
+        GN_ICON_FADE_START * 100.0,
+        GN_ICON_FADE_END * 100.0,
+        NSStringFromCGRect(targetRect)
     );
 }
 
@@ -706,6 +748,7 @@
                  progress:(CGFloat)progress {
 
     if (!self.running ||
+        self.completed ||
         !container ||
         container != self.container) {
 
@@ -714,47 +757,79 @@
 
     @try {
 
-        if (self.currentStage == 0 &&
-            morph >= GN_ICON_PROBE_STAGE_A) {
+        if (!isfinite(morph) ||
+            !isfinite(progress)) {
 
-            self.currentStage = 1;
-
-            [self captureStage:@"A"
-                         morph:morph
-                      progress:progress];
+            [self finish];
 
             return;
         }
 
-        if (self.currentStage == 1 &&
-            morph >= GN_ICON_PROBE_STAGE_B) {
+        morph = [self clamp:morph];
 
-            self.currentStage = 2;
+        if (morph >= GN_ICON_FADE_END) {
 
-            [self captureStage:@"B"
-                         morph:morph
-                      progress:progress];
+            [self removeOpacityOverride];
+
+            self.completed = YES;
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] ICONDELAY RELEASED | morph=%.1f%% | updates=%lu",
+                (double)(morph * 100.0),
+                (unsigned long)self.updateCount
+            );
+
+            return;
+        }
+
+        if (!self.overlayIdentified) {
+
+            if (self.searchAttempts >= 6) {
+
+                self.completed = YES;
+
+                os_log(
+                    OS_LOG_DEFAULT,
+                    "[Genie15] ICONDELAY NOT FOUND"
+                );
+
+                return;
+            }
+
+            self.searchAttempts++;
+
+            BOOL found =
+                [self findOverlayForContainer:container];
+
+            if (!found) {
+                return;
+            }
+        }
+
+        if (![self validateOverlay]) {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] ICONDELAY validation failed"
+            );
+
+            [self finish];
 
             return;
         }
 
-        if (self.currentStage == 2 &&
-            morph >= GN_ICON_PROBE_STAGE_C) {
+        CGFloat opacity =
+            [self opacityForMorph:morph];
 
-            self.currentStage = 3;
-
-            [self captureStage:@"C"
-                         morph:morph
-                      progress:progress];
-
-            return;
-        }
+        [self applyOpacity:opacity
+                     morph:morph];
 
     } @catch (NSException *exception) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] ICONPROBE exception: %{public}@",
+            "[Genie15] ICONDELAY exception: %{public}@",
             exception.reason
         );
 
@@ -766,26 +841,53 @@
 
     BOOL wasRunning = self.running;
 
-    NSUInteger stages = self.currentStage;
+    NSUInteger updates = self.updateCount;
+
+    BOOL found = self.overlayIdentified;
+
+    CFTimeInterval duration = 0.0;
+
+    if (wasRunning) {
+
+        duration =
+            CACurrentMediaTime() -
+            self.startTime;
+    }
 
     self.running = NO;
 
+    [self removeOpacityOverride];
+
     self.container = nil;
 
-    self.currentStage = 0;
+    self.overlayLayer = nil;
 
-    self.activeRect = CGRectZero;
+    self.accessoryLayer = nil;
 
-    [self.identifiers removeAllObjects];
+    self.overlayIdentified = NO;
 
-    [self.visitedLayers removeAllObjects];
+    self.completed = NO;
+
+    self.searchAttempts = 0;
+
+    self.updateCount = 0;
+
+    self.visitedCount = 0;
+
+    self.lastOpacity = -1.0;
+
+    self.startTime = 0.0;
+
+    self.targetRect = CGRectZero;
 
     if (wasRunning) {
 
         os_log(
             OS_LOG_DEFAULT,
-            "[Genie15] ICONPROBE FINISHED | stages=%lu",
-            (unsigned long)stages
+            "[Genie15] ICONDELAY FINISHED | found=%d | updates=%lu | duration=%.3fs",
+            (int)found,
+            (unsigned long)updates,
+            duration
         );
     }
 }
