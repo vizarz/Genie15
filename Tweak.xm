@@ -9,10 +9,53 @@
 #import "GNNativeMesh.h"
 #import "GNSystemAnimator.h"
 
-#define GN_VERSION "0.4.0~dev1"
+#define GN_VERSION "0.4.0~dev3"
 
 #define GN_MAX_TAP_DURATION 0.45
 #define GN_MAX_TAP_MOVEMENT 14.0
+
+#define GN_INJECTION_ENABLED 1
+#define GN_INJECTION_MAX_EVENTS 120
+
+static Class GNInjectionLayerClass = Nil;
+static BOOL GNInjectionClassFound = NO;
+static BOOL GNInjectionMethodFound = NO;
+static BOOL GNInjectionInitCompleted = NO;
+
+static unsigned long GNInjectionTotalCalls = 0;
+static unsigned long GNInjectionMainCalls = 0;
+static unsigned long GNInjectionBackgroundCalls = 0;
+static unsigned long GNInjectionNilKeyCalls = 0;
+static unsigned long GNInjectionAcceptedCalls = 0;
+static unsigned long GNInjectionExceptions = 0;
+
+static unsigned long GNInjectionIncrement(unsigned long *counter) {
+
+    return __atomic_add_fetch(
+        counter,
+        1UL,
+        __ATOMIC_RELAXED
+    );
+}
+
+static unsigned long GNInjectionLoad(unsigned long *counter) {
+
+    return __atomic_load_n(
+        counter,
+        __ATOMIC_RELAXED
+    );
+}
+
+static void GNRecordAnimationInjection(
+    CALayer *layer,
+    CAAnimation *animation,
+    NSString *key
+);
+
+extern "C" void GNReportInjectionStatus(
+    CALayer *layer,
+    const char *mode
+);
 
 #pragma mark - SpringBoard interfaces
 
@@ -20,6 +63,9 @@
 @end
 
 @interface SBFluidSwitcherItemContainer : UIView
+@end
+
+@interface SBFluidSwitcherItemContainerLayer : CALayer
 @end
 
 #pragma mark - Automatic icon detection
@@ -280,6 +326,151 @@ static void GNProcessTouchEvent(
     }
 }
 
+#pragma mark - Animation injection diagnostics
+
+static void GNRecordAnimationInjection(
+    CALayer *layer,
+    CAAnimation *animation,
+    NSString *key
+) {
+#if GN_INJECTION_ENABLED
+    BOOL onMainThread = [NSThread isMainThread];
+
+    unsigned long eventNumber =
+        GNInjectionIncrement(&GNInjectionTotalCalls);
+
+    if (onMainThread) {
+        GNInjectionIncrement(&GNInjectionMainCalls);
+    } else {
+        GNInjectionIncrement(&GNInjectionBackgroundCalls);
+    }
+
+    if (!key) {
+        GNInjectionIncrement(&GNInjectionNilKeyCalls);
+    }
+
+    BOOL isGenieAnimation =
+        [key hasPrefix:@"com.genie15."];
+
+    if (isGenieAnimation) {
+        return;
+    }
+
+    GNInjectionIncrement(&GNInjectionAcceptedCalls);
+
+    // Read animation/layer details only on the main thread. The method hook
+    // itself may be reached on a background thread, where we only update
+    // atomic counters and leave the system call untouched.
+    if (!onMainThread ||
+        eventNumber > GN_INJECTION_MAX_EVENTS) {
+        return;
+    }
+
+    @try {
+        NSString *animationClass = animation
+            ? NSStringFromClass(animation.class)
+            : @"nil";
+
+        NSString *keyPath = @"none";
+
+        if ([animation isKindOfClass:
+                [CAPropertyAnimation class]]) {
+            keyPath =
+                ((CAPropertyAnimation *)animation).keyPath ?: @"none";
+        }
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] INJECT ANIM | event=%lu | layer=%{public}@ | "
+            "animation=%{public}@ | key=%{public}@ | path=%{public}@ | "
+            "duration=%.5f | speed=%.4f | begin=%.5f | offset=%.5f",
+            eventNumber,
+            NSStringFromClass(layer.class),
+            animationClass,
+            key ?: @"<nil>",
+            keyPath,
+            animation ? (double)animation.duration : 0.0,
+            animation ? (double)animation.speed : 0.0,
+            animation ? (double)animation.beginTime : 0.0,
+            animation ? (double)animation.timeOffset : 0.0
+        );
+    } @catch (NSException *exception) {
+        GNInjectionIncrement(&GNInjectionExceptions);
+
+        os_log(
+            OS_LOG_DEFAULT,
+            "[Genie15] INJECT DIAGNOSTIC EXCEPTION | %{public}@",
+            exception.reason ?: @"unknown"
+        );
+    }
+#endif
+}
+
+extern "C" void GNReportInjectionStatus(
+    CALayer *layer,
+    const char *mode
+) {
+#if GN_INJECTION_ENABLED
+    BOOL correctLayer =
+        layer &&
+        GNInjectionLayerClass &&
+        [layer isKindOfClass:GNInjectionLayerClass];
+
+    BOOL responds =
+        layer &&
+        [layer respondsToSelector:
+            @selector(addAnimation:forKey:)];
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] VERIFY STATUS | mode=%{public}s | "
+        "classFound=%d | methodFound=%d | initCompleted=%d | "
+        "correctLayer=%d | responds=%d | actualClass=%{public}@",
+        mode ?: "UNKNOWN",
+        (int)GNInjectionClassFound,
+        (int)GNInjectionMethodFound,
+        (int)GNInjectionInitCompleted,
+        (int)correctLayer,
+        (int)responds,
+        layer ? NSStringFromClass(layer.class) : @"none"
+    );
+
+    os_log(
+        OS_LOG_DEFAULT,
+        "[Genie15] VERIFY COUNTERS | mode=%{public}s | "
+        "total=%lu | main=%lu | background=%lu | nilKeys=%lu | "
+        "accepted=%lu | exceptions=%lu",
+        mode ?: "UNKNOWN",
+        GNInjectionLoad(&GNInjectionTotalCalls),
+        GNInjectionLoad(&GNInjectionMainCalls),
+        GNInjectionLoad(&GNInjectionBackgroundCalls),
+        GNInjectionLoad(&GNInjectionNilKeyCalls),
+        GNInjectionLoad(&GNInjectionAcceptedCalls),
+        GNInjectionLoad(&GNInjectionExceptions)
+    );
+#endif
+}
+
+#pragma mark - Animation injection hook
+
+%group GNAnimationInjectionProbe
+
+%hook SBFluidSwitcherItemContainerLayer
+
+- (void)addAnimation:(CAAnimation *)animation
+              forKey:(NSString *)key {
+
+    GNRecordAnimationInjection(self, animation, key);
+
+    // Diagnostics are observational: always pass the original arguments to
+    // SpringBoard exactly once, without modifying the animation.
+    %orig(animation, key);
+}
+
+%end
+
+%end
+
 #pragma mark - Home screen hooks
 
 %group GNHomeScreen
@@ -453,6 +644,50 @@ static void GNProcessTouchEvent(
             GNIconViewClass &&
             [GNIconViewClass isSubclassOfClass:
                 [UIView class]];
+
+        GNInjectionLayerClass =
+            NSClassFromString(
+                @"SBFluidSwitcherItemContainerLayer"
+            );
+
+        GNInjectionClassFound =
+            GNInjectionLayerClass &&
+            [GNInjectionLayerClass isSubclassOfClass:
+                [CALayer class]];
+
+        SEL injectionSelector =
+            @selector(addAnimation:forKey:);
+
+        GNInjectionMethodFound =
+            GNInjectionClassFound &&
+            class_getInstanceMethod(
+                GNInjectionLayerClass,
+                injectionSelector
+            ) != NULL;
+
+        if (GN_INJECTION_ENABLED &&
+            GNInjectionClassFound &&
+            GNInjectionMethodFound) {
+
+            %init(GNAnimationInjectionProbe);
+
+            GNInjectionInitCompleted = YES;
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] INJECT HOOK INITIALIZED | class=%{public}@ | method=addAnimation:forKey:",
+                NSStringFromClass(GNInjectionLayerClass)
+            );
+
+        } else {
+
+            os_log(
+                OS_LOG_DEFAULT,
+                "[Genie15] INJECT HOOK UNAVAILABLE | classFound=%d | methodFound=%d",
+                (int)GNInjectionClassFound,
+                (int)GNInjectionMethodFound
+            );
+        }
 
         os_log(
             OS_LOG_DEFAULT,

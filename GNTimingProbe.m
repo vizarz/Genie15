@@ -4,6 +4,11 @@
 #import <os/log.h>
 #import <math.h>
 
+extern void GNReportInjectionStatus(
+    CALayer *layer,
+    const char *mode
+);
+
 #define GN_TIMING_ENABLED 1
 
 #define GN_TIMING_MAX_ANCESTORS 5
@@ -505,6 +510,11 @@
         NSStringFromClass(container.class),
         NSStringFromClass(container.layer.class)
     );
+
+    GNReportInjectionStatus(
+        container.layer,
+        closing ? "CLOSE_START" : "OPEN_START"
+    );
 }
 
 - (void)inspectContainer:(UIView *)container
@@ -586,6 +596,13 @@
 
     CFTimeInterval duration =
         CACurrentMediaTime() - self.startTime;
+
+    UIView *container = self.container;
+
+    GNReportInjectionStatus(
+        container.layer,
+        self.closing ? "CLOSE_END" : "OPEN_END"
+    );
 
     GN_TIME_LOG(
         "FINISHED | mode=%{public}@ | "
