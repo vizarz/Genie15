@@ -8,6 +8,7 @@
 #pragma mark - Configuration
 
 #define GN_DELAYED_ICON_ENABLED 1
+#define GN_FULL_ICON_SUPPRESSION 1
 
 #define GN_ICON_FADE_START 0.50
 #define GN_ICON_FADE_END 0.80
@@ -100,21 +101,25 @@ static NSString * const GNIconAnimationKey =
     return t * t * (3.0 - 2.0 * t);
 }
 
-- (CGFloat)opacityForMorph:(CGFloat)morph {
+- (CGFloat)opacityForMorph:(CGFloat)morph
+{
+    if (GN_FULL_ICON_SUPPRESSION) {
+        return 0.0;
+    }
 
     CGFloat range =
-        GN_ICON_FADE_END -
-        GN_ICON_FADE_START;
+        GN_ICON_FADE_END - GN_ICON_FADE_START;
 
-    if (range <= 0.001) {
+    if (range <= 0.0) {
         return 1.0;
     }
 
     CGFloat t =
-        (morph - GN_ICON_FADE_START) /
-        range;
+        (morph - GN_ICON_FADE_START) / range;
 
-    return [self smooth:t];
+    t = MAX(0.0, MIN(1.0, t));
+
+    return t * t * (3.0 - 2.0 * t);
 }
 
 #pragma mark - Layer utilities
@@ -719,6 +724,14 @@ static NSString * const GNIconAnimationKey =
     self.targetRect = targetRect;
 
     self.running = YES;
+os_log(
+    OS_LOG_DEFAULT,
+    "[Genie15] ICONDELAY MODE | "
+    "fullSuppression=%d | "
+    "overrideDuration=%.3fs",
+    (int)GN_FULL_ICON_SUPPRESSION,
+    (double)GN_ICON_OVERRIDE_DURATION
+);
 
     self.completed = NO;
 
@@ -767,7 +780,8 @@ static NSString * const GNIconAnimationKey =
 
         morph = [self clamp:morph];
 
-        if (morph >= GN_ICON_FADE_END) {
+        if (!GN_FULL_ICON_SUPPRESSION &&
+    morph >= GN_ICON_FADE_END) {
 
             [self removeOpacityOverride];
 
